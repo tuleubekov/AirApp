@@ -8,6 +8,7 @@ import com.berg.airapp.day4.di.temperatureModule
 import com.berg.airapp.day5.di.modelsModule
 import com.berg.airapp.day6.di.agentModule
 import com.berg.airapp.day7.di.memoryModule
+import com.berg.airapp.day8.di.tokensModule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -51,5 +52,6 @@ val allModules = listOf(
     temperatureModule(BuildConfig.ANTHROPIC_API_KEY),
     modelsModule(BuildConfig.ANTHROPIC_API_KEY),
     agentModule(BuildConfig.ANTHROPIC_API_KEY),
-    memoryModule(BuildConfig.ANTHROPIC_API_KEY)
+    memoryModule(BuildConfig.ANTHROPIC_API_KEY),
+    tokensModule(BuildConfig.ANTHROPIC_API_KEY)
 )

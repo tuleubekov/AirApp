@@ -30,7 +30,8 @@ fun HomeScreen(
     onOpenTemperature: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenAgent: () -> Unit,
-    onOpenMemory: () -> Unit
+    onOpenMemory: () -> Unit,
+    onOpenTokens: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("AirApp") }) }
@@ -102,6 +103,13 @@ fun HomeScreen(
             ) {
                 Text("День 7: Агент с памятью")
             }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onOpenTokens,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("День 8: Работа с токенами")
+            }
         }
     }
 }
@@ -117,7 +125,8 @@ private fun HomeScreenPreview() {
             onOpenTemperature = {},
             onOpenModels = {},
             onOpenAgent = {},
-            onOpenMemory = {}
+            onOpenMemory = {},
+            onOpenTokens = {}
         )
     }
 }

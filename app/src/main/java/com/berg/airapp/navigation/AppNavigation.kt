@@ -10,6 +10,7 @@ import com.berg.airapp.presentation.home.HomeScreen
 import com.berg.airapp.day5.presentation.ModelsScreen
 import com.berg.airapp.day6.presentation.AgentScreen
 import com.berg.airapp.day7.presentation.MemoryScreen
+import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
 
@@ -25,7 +26,8 @@ fun AppNavigation() {
                 onOpenTemperature = { navController.navigate("temperature") },
                 onOpenModels = { navController.navigate("models") },
                 onOpenAgent = { navController.navigate("agent") },
-                onOpenMemory = { navController.navigate("memory") }
+                onOpenMemory = { navController.navigate("memory") },
+                onOpenTokens = { navController.navigate("tokens") }
             )
         }
         composable("chat") {
@@ -48,6 +50,9 @@ fun AppNavigation() {
         }
         composable("memory") {
             MemoryScreen(onBack = { navController.popBackStack() })
+        }
+        composable("tokens") {
+            TokensScreen(onBack = { navController.popBackStack() })
         }
     }
 }
