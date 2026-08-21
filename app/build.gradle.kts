@@ -82,6 +82,7 @@ dependencies {
     implementation(project(":feature:day-6-agent"))
     implementation(project(":feature:day-7-memory"))
     implementation(project(":feature:day-8-tokens"))
+    implementation(project(":feature:day-9-context"))
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
