@@ -10,6 +10,8 @@ import com.berg.airapp.presentation.home.HomeScreen
 import com.berg.airapp.day5.presentation.ModelsScreen
 import com.berg.airapp.day6.presentation.AgentScreen
 import com.berg.airapp.day7.presentation.MemoryScreen
+import com.berg.airapp.day8.presentation.TokensComparisonScreen
+import com.berg.airapp.day8.presentation.Day8MenuScreen
 import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
@@ -52,7 +54,17 @@ fun AppNavigation() {
             MemoryScreen(onBack = { navController.popBackStack() })
         }
         composable("tokens") {
+            Day8MenuScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChat = { navController.navigate("tokens_chat") },
+                onOpenComparison = { navController.navigate("tokens_comparison") }
+            )
+        }
+        composable("tokens_chat") {
             TokensScreen(onBack = { navController.popBackStack() })
+        }
+        composable("tokens_comparison") {
+            TokensComparisonScreen(onBack = { navController.popBackStack() })
         }
     }
 }
