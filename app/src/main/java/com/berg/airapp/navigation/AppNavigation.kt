@@ -13,6 +13,10 @@ import com.berg.airapp.day7.presentation.MemoryScreen
 import com.berg.airapp.day8.presentation.TokensComparisonScreen
 import com.berg.airapp.day9.presentation.ContextScreen
 import com.berg.airapp.day8.presentation.Day8MenuScreen
+import com.berg.airapp.day10.presentation.menu.Day10MenuScreen
+import com.berg.airapp.day10.presentation.sliding.SlidingScreen
+import com.berg.airapp.day10.presentation.facts.FactsScreen
+import com.berg.airapp.day10.presentation.branching.BranchingScreen
 import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
@@ -31,7 +35,8 @@ fun AppNavigation() {
                 onOpenAgent = { navController.navigate("agent") },
                 onOpenMemory = { navController.navigate("memory") },
                 onOpenTokens = { navController.navigate("tokens") },
-                onOpenContext = { navController.navigate("context") }
+                onOpenContext = { navController.navigate("context") },
+                onOpenStrategies = { navController.navigate("strategies") }
             )
         }
         composable("chat") {
@@ -70,6 +75,23 @@ fun AppNavigation() {
         }
         composable("context") {
             ContextScreen(onBack = { navController.popBackStack() })
+        }
+        composable("strategies") {
+            Day10MenuScreen(
+                onBack = { navController.popBackStack() },
+                onSliding = { navController.navigate("strategies_sliding") },
+                onFacts = { navController.navigate("strategies_facts") },
+                onBranching = { navController.navigate("strategies_branching") }
+            )
+        }
+        composable("strategies_sliding") {
+            SlidingScreen(onBack = { navController.popBackStack() })
+        }
+        composable("strategies_facts") {
+            FactsScreen(onBack = { navController.popBackStack() })
+        }
+        composable("strategies_branching") {
+            BranchingScreen(onBack = { navController.popBackStack() })
         }
     }
 }
