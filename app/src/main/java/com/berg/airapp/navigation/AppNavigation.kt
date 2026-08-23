@@ -9,7 +9,7 @@ import com.berg.airapp.day2.presentation.ComparisonScreen
 import com.berg.airapp.presentation.home.HomeScreen
 import com.berg.airapp.day5.presentation.ModelsScreen
 import com.berg.airapp.day6.presentation.AgentScreen
-import com.berg.airapp.day7.presentation.MemoryScreen
+import com.berg.airapp.day7.presentation.MemoryScreen as Day7MemoryScreen
 import com.berg.airapp.day8.presentation.TokensComparisonScreen
 import com.berg.airapp.day9.presentation.ContextScreen
 import com.berg.airapp.day8.presentation.Day8MenuScreen
@@ -17,6 +17,7 @@ import com.berg.airapp.day10.presentation.menu.Day10MenuScreen
 import com.berg.airapp.day10.presentation.sliding.SlidingScreen
 import com.berg.airapp.day10.presentation.facts.FactsScreen
 import com.berg.airapp.day10.presentation.branching.BranchingScreen
+import com.berg.airapp.day11.presentation.MemoryScreen as Day11MemoryScreen
 import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
@@ -36,7 +37,8 @@ fun AppNavigation() {
                 onOpenMemory = { navController.navigate("memory") },
                 onOpenTokens = { navController.navigate("tokens") },
                 onOpenContext = { navController.navigate("context") },
-                onOpenStrategies = { navController.navigate("strategies") }
+                onOpenStrategies = { navController.navigate("strategies") },
+                onOpenMemory11 = { navController.navigate("memory11") }
             )
         }
         composable("chat") {
@@ -58,7 +60,7 @@ fun AppNavigation() {
             AgentScreen(onBack = { navController.popBackStack() })
         }
         composable("memory") {
-            MemoryScreen(onBack = { navController.popBackStack() })
+            Day7MemoryScreen(onBack = { navController.popBackStack() })
         }
         composable("tokens") {
             Day8MenuScreen(
@@ -92,6 +94,9 @@ fun AppNavigation() {
         }
         composable("strategies_branching") {
             BranchingScreen(onBack = { navController.popBackStack() })
+        }
+        composable("memory11") {
+            Day11MemoryScreen(onBack = { navController.popBackStack() })
         }
     }
 }

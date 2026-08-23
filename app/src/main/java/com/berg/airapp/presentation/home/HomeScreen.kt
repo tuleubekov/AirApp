@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +35,8 @@ fun HomeScreen(
     onOpenMemory: () -> Unit,
     onOpenTokens: () -> Unit,
     onOpenContext: () -> Unit,
-    onOpenStrategies: () -> Unit
+    onOpenStrategies: () -> Unit,
+    onOpenMemory11: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("AirApp") }) }
@@ -42,89 +45,85 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 32.dp),
-            verticalArrangement = Arrangement.Center,
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = "Привет!",
                 style = MaterialTheme.typography.headlineMedium
             )
-            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "Выбери режим работы",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(40.dp))
             Button(
                 onClick = onOpenChat,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Чат")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenComparison,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 2: Формат ответа")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenReasoning,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 3: Способы рассуждения")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenTemperature,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 4: Температура")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenModels,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 5: Версии моделей")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenAgent,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 6: Первый агент")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenMemory,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 7: Агент с памятью")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenTokens,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 8: Работа с токенами")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenContext,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 9: Сжатие контекста")
             }
-            Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(
                 onClick = onOpenStrategies,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("День 10: Стратегии контекста")
+            }
+            OutlinedButton(
+                onClick = onOpenMemory11,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("День 11: Модель памяти")
             }
         }
     }
@@ -144,7 +143,8 @@ private fun HomeScreenPreview() {
             onOpenMemory = {},
             onOpenTokens = {},
             onOpenContext = {},
-            onOpenStrategies = {}
+            onOpenStrategies = {},
+            onOpenMemory11 = {}
         )
     }
 }
