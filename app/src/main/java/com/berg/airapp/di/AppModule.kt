@@ -13,6 +13,7 @@ import com.berg.airapp.day9.di.contextModule
 import com.berg.airapp.day10.di.strategyModule
 import com.berg.airapp.day11.di.memoryModule as day11MemoryModule
 import com.berg.airapp.day12.di.personaModule
+import com.berg.airapp.day13.di.statefulModule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -61,5 +62,6 @@ val allModules = listOf(
     contextModule(BuildConfig.ANTHROPIC_API_KEY),
     strategyModule(BuildConfig.ANTHROPIC_API_KEY),
     day11MemoryModule(BuildConfig.ANTHROPIC_API_KEY),
-    personaModule(BuildConfig.ANTHROPIC_API_KEY)
+    personaModule(BuildConfig.ANTHROPIC_API_KEY),
+    statefulModule(BuildConfig.ANTHROPIC_API_KEY)
 )
