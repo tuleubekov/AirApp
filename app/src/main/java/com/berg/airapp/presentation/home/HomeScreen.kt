@@ -36,7 +36,8 @@ fun HomeScreen(
     onOpenTokens: () -> Unit,
     onOpenContext: () -> Unit,
     onOpenStrategies: () -> Unit,
-    onOpenMemory11: () -> Unit
+    onOpenMemory11: () -> Unit,
+    onOpenPersona: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("AirApp") }) }
@@ -125,6 +126,12 @@ fun HomeScreen(
             ) {
                 Text("День 11: Модель памяти")
             }
+            OutlinedButton(
+                onClick = onOpenPersona,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("День 12: Персонализация")
+            }
         }
     }
 }
@@ -144,7 +151,8 @@ private fun HomeScreenPreview() {
             onOpenTokens = {},
             onOpenContext = {},
             onOpenStrategies = {},
-            onOpenMemory11 = {}
+            onOpenMemory11 = {},
+            onOpenPersona = {}
         )
     }
 }

@@ -18,6 +18,8 @@ import com.berg.airapp.day10.presentation.sliding.SlidingScreen
 import com.berg.airapp.day10.presentation.facts.FactsScreen
 import com.berg.airapp.day10.presentation.branching.BranchingScreen
 import com.berg.airapp.day11.presentation.MemoryScreen as Day11MemoryScreen
+import com.berg.airapp.day12.presentation.PersonaScreen
+import com.berg.airapp.day12.presentation.ProfileEditScreen
 import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
@@ -38,7 +40,8 @@ fun AppNavigation() {
                 onOpenTokens = { navController.navigate("tokens") },
                 onOpenContext = { navController.navigate("context") },
                 onOpenStrategies = { navController.navigate("strategies") },
-                onOpenMemory11 = { navController.navigate("memory11") }
+                onOpenMemory11 = { navController.navigate("memory11") },
+                onOpenPersona = { navController.navigate("persona") }
             )
         }
         composable("chat") {
@@ -97,6 +100,15 @@ fun AppNavigation() {
         }
         composable("memory11") {
             Day11MemoryScreen(onBack = { navController.popBackStack() })
+        }
+        composable("persona") {
+            PersonaScreen(
+                onBack = { navController.popBackStack() },
+                onEditProfile = { navController.navigate("persona_edit") }
+            )
+        }
+        composable("persona_edit") {
+            ProfileEditScreen(onBack = { navController.popBackStack() })
         }
     }
 }
