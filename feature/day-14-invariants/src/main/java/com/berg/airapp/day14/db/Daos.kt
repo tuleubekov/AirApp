@@ -68,7 +68,11 @@ interface InvariantDao {
     @Query("SELECT * FROM inv_invariants WHERE taskId = :taskId ORDER BY addedInPhase ASC")
     suspend fun loadByTask(taskId: String): List<InvariantEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // IGNORE — once an invariant is established it cannot be overwritten by a later LLM response.
+    // This is the code-level enforcement of "invariants are permanent": even if the LLM tries
+    // to redefine an existing key (e.g. replacing kotlin_only with python_only framing),
+    // the original record wins. Use delete() + re-insert only via explicit user action.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun upsert(invariant: InvariantEntity)
 
     @Query("DELETE FROM inv_invariants WHERE taskId = :taskId AND `key` = :key")
