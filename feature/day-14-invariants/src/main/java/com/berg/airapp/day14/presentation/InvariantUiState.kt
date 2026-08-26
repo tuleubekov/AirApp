@@ -27,7 +27,13 @@ data class TaskData(
     val total: Int = 0,
     val plan: List<String> = emptyList(),
     val done: List<String> = emptyList(),
-    val current: String = ""
+    val current: String = "",
+    /**
+     * Day 14 code guard: true когда [PLAN:] тег был распарсен в PLANNING фазе.
+     * Переход PLANNING → EXECUTION разрешён только при hasPlan == true.
+     * Это детерминированная проверка на уровне кода, не «просьба» в промпте.
+     */
+    val hasPlan: Boolean = false
 )
 
 data class ChatMessage(
@@ -37,12 +43,6 @@ data class ChatMessage(
     val phase: String = "",
     val inputTokens: Int = 0,
     val outputTokens: Int = 0
-)
-
-data class PendingTransition(
-    val to: TaskState,
-    val reason: String = "",
-    val parsedPlan: List<String> = emptyList()
 )
 
 data class TransitionEvent(
@@ -81,7 +81,6 @@ data class InvariantUiState(
     val inputText: String = "",
     val isLoading: Boolean = false,
     val isExtracting: Boolean = false,
-    val pendingTransition: PendingTransition? = null,
     val transitionEvents: List<TransitionEvent> = emptyList(),
     /** Day 14: banners shown when code-level check detected a violation */
     val conflictBanners: List<InvariantConflict> = emptyList(),

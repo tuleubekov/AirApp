@@ -49,26 +49,49 @@ data class InvariantViolation(
 /**
  * Runs all invariants against an LLM response.
  * Matches the lecture's validateResponse() pattern.
+ *
+ * Phase-aware enforcement:
+ *   PLANNING   — only FORBIDDEN checked. REQUIRED is skipped: the agent is having
+ *                a conversation (clarifying, refusing, asking questions) so "fun" or
+ *                "IntArray" naturally won't appear in every message.
+ *   EXECUTION  — both FORBIDDEN and REQUIRED enforced: actual code must be produced.
+ *   VALIDATION — both enforced: the reviewer examines the implementation.
+ *
+ * This prevents false-positive retries when the agent correctly refuses a bad request
+ * during PLANNING but its refusal message doesn't contain code keywords.
  */
 object InvariantChecker {
 
-    fun validate(response: String, invariants: List<Invariant>): List<InvariantViolation> {
+    fun validate(
+        response: String,
+        invariants: List<Invariant>,
+        phase: String = "EXECUTION"   // default: strict (both FORBIDDEN + REQUIRED)
+    ): List<InvariantViolation> {
+        val isPlanning = phase.equals("PLANNING", ignoreCase = true)
+
         return invariants
-            .filter { it.hasCodeCheck }          // only invariants with explicit keywords
+            .filter { it.hasCodeCheck }
             .mapNotNull { inv ->
-                if (inv.check(response)) return@mapNotNull null
                 val lower = response.lowercase()
-                val reason = when {
-                    inv.forbidden.isNotEmpty() -> {
-                        val hit = inv.forbidden.firstOrNull { it.lowercase() in lower }
-                        if (hit != null) "Содержит запрещённое: «$hit»"
-                        else "Нарушены обязательные условия"
-                    }
-                    inv.required.isNotEmpty() ->
-                        "Отсутствует обязательное: ${inv.required.joinToString(", ")}"
-                    else -> "Нарушен инвариант"
+
+                // FORBIDDEN: always enforced — even in PLANNING the agent must not
+                // recommend/suggest a forbidden technology.
+                val forbiddenHit = inv.forbidden.firstOrNull { it.lowercase() in lower }
+                if (forbiddenHit != null) {
+                    return@mapNotNull InvariantViolation(inv, "Содержит запрещённое: «$forbiddenHit»")
                 }
-                InvariantViolation(inv, reason)
+
+                // REQUIRED: only enforced outside PLANNING.
+                // In PLANNING the agent converses — it's not writing the final artifact yet.
+                if (!isPlanning && inv.required.isNotEmpty() &&
+                    inv.required.none { it.lowercase() in lower }
+                ) {
+                    return@mapNotNull InvariantViolation(
+                        inv, "Отсутствует обязательное: ${inv.required.joinToString(", ")}"
+                    )
+                }
+
+                null  // invariant satisfied
             }
     }
 }

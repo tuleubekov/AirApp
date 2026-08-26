@@ -29,14 +29,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -88,7 +86,7 @@ fun InvariantScreen(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.messages.size, state.pendingTransition, state.conflictBanners.size) {
+    LaunchedEffect(state.messages.size, state.conflictBanners.size) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
@@ -336,13 +334,10 @@ fun InvariantScreen(
                     }
                 }
 
-                if (state.pendingTransition != null) {
+                // Hint shown after plan is ready — guides user to confirm in chat
+                if (state.task?.hasPlan == true) {
                     item {
-                        TransitionConfirmCard(
-                            from      = state.task?.state ?: TaskState.IDLE,
-                            pending   = state.pendingTransition!!,
-                            onConfirm = viewModel::confirmTransition
-                        )
+                        PlanReadyHint()
                     }
                 }
             }
@@ -536,56 +531,32 @@ private fun InvariantConflictBanner(conflict: InvariantConflict, onDismiss: () -
     }
 }
 
-// ── Transition confirm card ───────────────────────────────────────────
+// ── Plan ready hint ───────────────────────────────────────────────────
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TransitionConfirmCard(from: TaskState, pending: PendingTransition, onConfirm: () -> Unit) {
-    val isRollback = from == TaskState.VALIDATION && pending.to == TaskState.EXECUTION ||
-            from == TaskState.EXECUTION && pending.to == TaskState.PLANNING
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (isRollback) MaterialTheme.colorScheme.errorContainer
-            else MaterialTheme.colorScheme.primaryContainer
-        ),
-        modifier = Modifier.fillMaxWidth()
+private fun PlanReadyHint() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isRollback) "↩️ Агент предлагает откат" else "→ Агент готов к следующему этапу",
-                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
-                    color = if (isRollback) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text  = "${stateLabel(from)} → ${stateLabel(pending.to)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isRollback) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                if (pending.reason.isNotBlank()) {
-                    Text(
-                        text  = pending.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = (if (isRollback) MaterialTheme.colorScheme.onErrorContainer
-                        else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = 0.7f)
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = onConfirm,
-                colors  = ButtonDefaults.buttonColors(
-                    containerColor = if (isRollback) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Icon(Icons.Outlined.Check, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Подтвердить")
-            }
+        Text("✅", style = MaterialTheme.typography.bodyMedium)
+        Column {
+            Text(
+                "План готов",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Text(
+                "Напишите «продолжаем» для перехода к выполнению",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+            )
         }
     }
 }

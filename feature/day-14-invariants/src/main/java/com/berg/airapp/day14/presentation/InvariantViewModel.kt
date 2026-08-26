@@ -116,6 +116,16 @@ class InvariantViewModel(
    — оформляй каждое ограничение тегом [INV: ...] СРАЗУ при обнаружении
 3. Когда задача и ограничения ясны — предложи план: 3-7 пронумерованных шагов.
 4. После финального плана добавь одну строку: [PLAN: шаг 1|шаг 2|шаг 3]
+   Затем скажи пользователю, что он может написать "продолжаем" для перехода к выполнению,
+   или задать вопрос если хочет уточнить план.
+
+## Переход к выполнению:
+— Переход РАЗРЕШЁН только ПОСЛЕ того, как ты создал план [PLAN: ...].
+— Когда план готов и пользователь подтверждает переход — напиши ТОЛЬКО одну короткую фразу
+  (например: "Отлично, передаю задачу агенту выполнения!") и добавь: [NEXT: EXECUTION]
+— ЗАПРЕЩЕНО писать код, реализацию или выполнять шаги при переходе — это делает агент ВЫПОЛНЕНИЯ.
+— Если пользователь просит перейти к выполнению БЕЗ плана — откажи и объясни, что сначала нужен план.
+— Пропустить этап планирования НЕЛЬЗЯ, даже если пользователь просит.
 
 ## Формат тега инварианта:
 [INV: key | описание ограничения | FORBIDDEN=слово1,слово2 | REQUIRED=слово1,слово2]
@@ -261,23 +271,34 @@ class InvariantViewModel(
 
     // ── State transitions ─────────────────────────────────────────────
 
-    fun confirmTransition() {
-        val pending = uiState.value.pendingTransition ?: return
+    /**
+     * Execute a state machine transition immediately (no user confirmation button).
+     * Called automatically when [NEXT: X] tag is detected, with code-level guards:
+     * — PLANNING → EXECUTION: only if task.hasPlan == true (plan was parsed from [PLAN:] tag)
+     * — All other transitions: always allowed when LLM emits [NEXT: X]
+     */
+    private fun executeTransition(
+        taskId: String,
+        to: TaskState,
+        reason: String = "",
+        parsedPlan: List<String> = emptyList()
+    ) {
         val task    = uiState.value.task ?: return
         val allowed = TRANSITIONS[task.state] ?: return
-        if (pending.to !in allowed) return
+        if (to !in allowed) return
 
-        val event = TransitionEvent(from = task.state, to = pending.to, reason = pending.reason)
-
-        val newTask = if (pending.to == TaskState.EXECUTION) {
-            val plan  = pending.parsedPlan
-            val total = plan.size.coerceAtLeast(1)
-            task.copy(
-                state = pending.to, plan = plan, total = total,
-                step = 1, current = plan.firstOrNull() ?: "", done = emptyList()
-            )
-        } else {
-            task.copy(state = pending.to)
+        val event   = TransitionEvent(from = task.state, to = to, reason = reason)
+        val newTask = when (to) {
+            TaskState.EXECUTION -> {
+                val plan  = parsedPlan.ifEmpty { task.plan }
+                val total = plan.size.coerceAtLeast(1)
+                task.copy(
+                    state = to, plan = plan, total = total,
+                    step = 1, current = plan.firstOrNull() ?: "",
+                    done = emptyList(), hasPlan = false
+                )
+            }
+            else -> task.copy(state = to)
         }
 
         viewModelScope.launch {
@@ -286,13 +307,9 @@ class InvariantViewModel(
                 encodeList(newTask.plan), encodeList(newTask.done), newTask.current
             )
             updateState { current ->
-                current.copy(
-                    task = newTask,
-                    pendingTransition = null,
-                    transitionEvents = current.transitionEvents + event
-                )
+                current.copy(task = newTask, transitionEvents = current.transitionEvents + event)
             }
-            when (pending.to) {
+            when (to) {
                 TaskState.EXECUTION  -> sendAutoTrigger(newTask.id, "Начни выполнение шага 1: ${newTask.current}")
                 TaskState.VALIDATION -> sendAutoTrigger(newTask.id, "Проверь выполненные шаги.")
                 TaskState.DONE       -> sendAutoTrigger(newTask.id, "Подведи итог.")
@@ -324,16 +341,17 @@ class InvariantViewModel(
             val task = uiState.value.task ?: return@launch
             val system  = buildSystem(task)
             val context = buildContextMessages(task)
+            val phase   = task.state.name
             streamResponse(
                 taskId    = taskId,
-                phase     = task.state.name,
+                phase     = phase,
                 system    = system,
                 messages  = context,
                 maxTokens = maxTokensFor(task.state)
             ) { rawText, callLog ->
                 handleTags(taskId, rawText)
                 updateMemory(taskId)
-                enforceInvariants(taskId, rawText, isRetry, callLog)
+                enforceInvariants(taskId, rawText, isRetry, phase, callLog)
             }
         }
     }
@@ -346,11 +364,21 @@ class InvariantViewModel(
      * Matches the lecture pattern:
      *   is Fail → retry(query, result.violations)
      */
-    private fun enforceInvariants(taskId: String, rawText: String, alreadyRetried: Boolean, callLog: LlmCallLog? = null) {
+    private fun enforceInvariants(
+        taskId: String,
+        rawText: String,
+        alreadyRetried: Boolean,
+        phase: String = "EXECUTION",
+        callLog: LlmCallLog? = null
+    ) {
         val invariants = uiState.value.invariants
         if (invariants.isEmpty()) return
 
-        val violations = InvariantChecker.validate(rawText, invariants)
+        // Strip control tags ([INV:...], [PLAN:...], etc.) before checking.
+        // Without this, FORBIDDEN keywords that appear inside [INV: key | ... | FORBIDDEN=word]
+        // tag definitions trigger false-positive violations on the very response that defines them.
+        val textToCheck = stripTags(rawText)
+        val violations = InvariantChecker.validate(textToCheck, invariants, phase)
 
         // Build check results for the log (all invariants that have code checks)
         val checkResults = invariants
@@ -420,7 +448,7 @@ class InvariantViewModel(
                 maxTokens = maxTokensFor(task.state)
             ) { rawText, callLog ->
                 handleTags(taskId, rawText)
-                enforceInvariants(taskId, rawText, false, callLog)
+                enforceInvariants(taskId, rawText, false, phase, callLog)
             }
         }
     }
@@ -443,28 +471,51 @@ class InvariantViewModel(
                     && nextTask.state == TaskState.EXECUTION
                     && nextTask.step <= nextTask.total
                     && !NEXT_TAG.containsMatchIn(rawText)
-            if (hasNextStep && nextTask != null) {
+            if (hasNextStep) {
                 sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${nextTask.step}/${nextTask.total}: ${nextTask.current}")
             }
         }
 
-        // PLANNING: only [PLAN: ...] signals the end; user confirms transition
+        // PLANNING: [PLAN:] → store plan + set hasPlan flag.
+        // DO NOT transition yet — wait for user to confirm in chat.
         if (task.state == TaskState.PLANNING && PLAN_TAG.containsMatchIn(rawText)) {
             val plan = parsePlan(rawText)
             if (plan.isNotEmpty()) {
-                updateState { it.copy(pendingTransition = PendingTransition(to = TaskState.EXECUTION, parsedPlan = plan)) }
+                val updated = task.copy(plan = plan, total = plan.size, hasPlan = true)
+                // Persist plan to DB so it survives restart
+                viewModelScope.launch {
+                    taskDao.updateProgress(
+                        updated.id, updated.state.name, updated.step, updated.total,
+                        encodeList(updated.plan), encodeList(updated.done), updated.current
+                    )
+                }
+                updateState { it.copy(task = updated) }
             }
-            return
+            return  // [PLAN:] and [NEXT:] won't co-exist in the same response
         }
 
-        // Other states: [NEXT: X] → propose transition
+        // [NEXT: X] → auto-transition (no confirmation button).
+        // Code guard: PLANNING → EXECUTION only if hasPlan == true.
         val nextMatch = NEXT_TAG.find(rawText)
         if (nextMatch != null) {
             val targetName = nextMatch.groupValues[1].uppercase()
             val reason     = nextMatch.groupValues[2].trim()
             val target     = runCatching { TaskState.valueOf(targetName) }.getOrNull()
-            if (target != null && target in (TRANSITIONS[task.state] ?: emptyList())) {
-                updateState { it.copy(pendingTransition = PendingTransition(to = target, reason = reason)) }
+            val allowed    = TRANSITIONS[task.state] ?: emptyList()
+            if (target != null && target in allowed) {
+                if (task.state == TaskState.PLANNING && target == TaskState.EXECUTION) {
+                    // Code-level guard: transition only if plan was actually created
+                    val hasPlan = uiState.value.task?.hasPlan == true
+                    if (hasPlan) {
+                        val plan = uiState.value.task?.plan ?: emptyList()
+                        executeTransition(taskId, to = target, parsedPlan = plan)
+                    }
+                    // else: silently ignore — LLM already explained in its response why not
+                } else {
+                    // EXECUTION→VALIDATION, VALIDATION→DONE, VALIDATION→EXECUTION (rollback)
+                    // These are agent-driven; auto-execute without user confirmation.
+                    executeTransition(taskId, to = target, reason = reason)
+                }
             }
         }
     }
@@ -767,11 +818,18 @@ class InvariantViewModel(
         planJson = encodeList(plan), doneJson = encodeList(done), current = current
     )
 
-    private fun TaskEntity.toTaskData() = TaskData(
-        id = id, title = title, state = TaskState.valueOf(state),
-        step = step, total = total,
-        plan = decodeList(planJson), done = decodeList(doneJson), current = current
-    )
+    private fun TaskEntity.toTaskData(): TaskData {
+        val taskState = TaskState.valueOf(state)
+        val plan      = decodeList(planJson)
+        // Restore hasPlan: plan is non-empty AND we're still in PLANNING phase
+        val hasPlan   = taskState == TaskState.PLANNING && plan.isNotEmpty()
+        return TaskData(
+            id = id, title = title, state = taskState,
+            step = step, total = total,
+            plan = plan, done = decodeList(doneJson), current = current,
+            hasPlan = hasPlan
+        )
+    }
 
     private fun ChatMessage.toEntity(taskId: String) = MessageEntity(
         id = id, taskId = taskId, role = role, content = content,
