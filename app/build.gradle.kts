@@ -87,6 +87,7 @@ dependencies {
     implementation(project(":feature:day-11-memory"))
     implementation(project(":feature:day-12-personalization"))
     implementation(project(":feature:day-13-stateful"))
+    implementation(project(":feature:day-14-invariants"))
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

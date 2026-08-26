@@ -38,7 +38,8 @@ fun HomeScreen(
     onOpenStrategies: () -> Unit,
     onOpenMemory11: () -> Unit,
     onOpenPersona: () -> Unit,
-    onOpenStateful: () -> Unit
+    onOpenStateful: () -> Unit,
+    onOpenInvariants: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("AirApp") }) }
@@ -139,6 +140,12 @@ fun HomeScreen(
             ) {
                 Text("День 13: Stateful Agent")
             }
+            OutlinedButton(
+                onClick = onOpenInvariants,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("День 14: Инварианты")
+            }
         }
     }
 }
@@ -160,7 +167,8 @@ private fun HomeScreenPreview() {
             onOpenStrategies = {},
             onOpenMemory11 = {},
             onOpenPersona = {},
-            onOpenStateful = {}
+            onOpenStateful = {},
+            onOpenInvariants = {}
         )
     }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- LLM call logs exported from Day 14 Invariant Agent -->
+    <cache-path name="llm_logs" path="." />
+</paths>
