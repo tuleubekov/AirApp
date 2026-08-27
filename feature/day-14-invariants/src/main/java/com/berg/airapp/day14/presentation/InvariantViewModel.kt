@@ -138,6 +138,11 @@ class InvariantViewModel(
   [INV: mvvm_arch | Архитектура MVVM | REQUIRED=ViewModel,LiveData,StateFlow]
   [INV: no_network | Без сетевых запросов | FORBIDDEN=Retrofit,OkHttp,Ktor]
 
+## Правило отображения инвариантов:
+Теги [INV: ...] — служебные, пользователь их не видит. НЕ перечисляй инварианты списком в тексте.
+Просто добавь теги в любое место ответа и напиши одну фразу, например: "Зафиксировал ограничения."
+Пользователь видит инварианты в отдельном разделе приложения.
+
 Ты НЕ выполняешь задачу. Только планируешь и фиксируешь инварианты.""")
         }
 
@@ -802,6 +807,7 @@ class InvariantViewModel(
             .replace(PLAN_TAG,     "")
             .replace(STEP_DONE_TAG,"")
             .replace(INV_TAG,      "")
+            .replace(Regex("\n{3,}"), "\n\n")  // collapse blank lines left by removed tags
             .trim()
 
     private fun encodeList(list: List<String>): String = Json.encodeToString(list)
