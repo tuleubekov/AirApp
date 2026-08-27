@@ -39,7 +39,8 @@ fun HomeScreen(
     onOpenMemory11: () -> Unit,
     onOpenPersona: () -> Unit,
     onOpenStateful: () -> Unit,
-    onOpenInvariants: () -> Unit
+    onOpenInvariants: () -> Unit,
+    onOpenTransitions: () -> Unit
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text("AirApp") }) }
@@ -146,6 +147,12 @@ fun HomeScreen(
             ) {
                 Text("День 14: Инварианты")
             }
+            OutlinedButton(
+                onClick = onOpenTransitions,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("День 15: Переходы состояний")
+            }
         }
     }
 }
@@ -168,7 +175,8 @@ private fun HomeScreenPreview() {
             onOpenMemory11 = {},
             onOpenPersona = {},
             onOpenStateful = {},
-            onOpenInvariants = {}
+            onOpenInvariants = {},
+            onOpenTransitions = {}
         )
     }
 }

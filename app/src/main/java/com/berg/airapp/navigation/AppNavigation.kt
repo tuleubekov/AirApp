@@ -22,6 +22,7 @@ import com.berg.airapp.day12.presentation.PersonaScreen
 import com.berg.airapp.day12.presentation.ProfileEditScreen
 import com.berg.airapp.day13.presentation.StatefulScreen
 import com.berg.airapp.day14.presentation.InvariantScreen
+import com.berg.airapp.day15.presentation.TransitionScreen
 import com.berg.airapp.day8.presentation.TokensScreen
 import com.berg.airapp.day3.presentation.ReasoningScreen
 import com.berg.airapp.day4.presentation.TemperatureScreen
@@ -45,7 +46,8 @@ fun AppNavigation() {
                 onOpenMemory11 = { navController.navigate("memory11") },
                 onOpenPersona = { navController.navigate("persona") },
                 onOpenStateful = { navController.navigate("stateful") },
-                onOpenInvariants = { navController.navigate("invariants") }
+                onOpenInvariants = { navController.navigate("invariants") },
+                onOpenTransitions = { navController.navigate("transitions") }
             )
         }
         composable("chat") {
@@ -119,6 +121,9 @@ fun AppNavigation() {
         }
         composable("invariants") {
             InvariantScreen(onBack = { navController.popBackStack() })
+        }
+        composable("transitions") {
+            TransitionScreen(onBack = { navController.popBackStack() })
         }
     }
 }
