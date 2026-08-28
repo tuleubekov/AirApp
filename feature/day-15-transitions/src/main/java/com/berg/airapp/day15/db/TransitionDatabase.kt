@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         WorkingFactEntity::class,
         InvariantEntity::class
     ],
-    version = 1
+    version = 2
 )
 abstract class TransitionDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao

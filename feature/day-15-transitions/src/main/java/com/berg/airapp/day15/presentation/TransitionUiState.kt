@@ -11,6 +11,26 @@ enum class TaskState { IDLE, PLANNING, EXECUTION, VALIDATION, DONE }
 
 // Note: transition topology moved to TransitionGuard (domain layer).
 
+// ── Message type ────────────────────────────────────────────────────────
+
+/**
+ * Controls how a [ChatMessage] is rendered in the UI.
+ * Decoupled from [ChatMessage.role], which is the API role ("user" / "assistant").
+ */
+enum class MessageType {
+    /** Regular user or assistant chat bubble. */
+    CHAT,
+    /** Arbiter verdict — left-aligned tertiaryContainer bubble. */
+    ARBITER_VERDICT,
+    /** Invariant violation retry prompt — same visual as ARBITER_VERDICT. */
+    INVARIANT_VIOLATION,
+    /**
+     * Auto-generated orchestration trigger ("Начни шаг 1", "Продолжай", etc.).
+     * Stored in DB and sent to the LLM — but never shown in the UI.
+     */
+    AUTO_TRIGGER
+}
+
 // ── Domain models ───────────────────────────────────────────────────────
 
 data class TaskData(
@@ -33,11 +53,14 @@ data class TaskData(
 
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
+    /** API role: "user" or "assistant". Never use custom values — see [type] for UI rendering. */
     val role: String,
     val content: String,
     val phase: String = "",
     val inputTokens: Int = 0,
-    val outputTokens: Int = 0
+    val outputTokens: Int = 0,
+    /** UI rendering hint — decoupled from [role]. Defaults to [MessageType.CHAT]. */
+    val type: MessageType = MessageType.CHAT
 )
 
 /** A successful (or rollback) transition that the user sees as a banner. */
@@ -84,6 +107,8 @@ data class TransitionUiState(
     val inputText: String = "",
     val isLoading: Boolean = false,
     val isExtracting: Boolean = false,
+    /** Day 15 Arbiter: true while the Arbiter LLM is evaluating the plan. */
+    val isArbiterChecking: Boolean = false,
     val transitionEvents: List<TransitionEvent> = emptyList(),
     /** Day 15: rejected transitions shown as banners — rejection is never silent. */
     val rejectedTransitions: List<RejectedTransitionEvent> = emptyList(),

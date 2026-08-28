@@ -36,6 +36,8 @@ data class MessageEntity(
     val phase: String = "",
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
+    /** Serialised [MessageType] name — default "CHAT" for rows created before this column. */
+    val type: String = "CHAT",
     val createdAt: Long = System.currentTimeMillis()
 )
 

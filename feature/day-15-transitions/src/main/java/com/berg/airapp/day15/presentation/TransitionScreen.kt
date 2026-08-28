@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.berg.airapp.core.presentation.ErrorSnackbarEffect
 import com.berg.airapp.core.presentation.ErrorSnackbarHost
 import org.koin.androidx.compose.koinViewModel
+import com.berg.airapp.day15.presentation.MessageType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -291,9 +293,6 @@ fun TransitionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state.transitionEvents, key = { it.id }) { event ->
-                    TransitionEventBanner(event, onDismiss = { viewModel.dismissTransitionEvent(event.id) })
-                }
                 // Day 15: rejected transitions are always shown — no silent drops.
                 items(state.rejectedTransitions, key = { it.id }) { rejected ->
                     RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
@@ -302,8 +301,9 @@ fun TransitionScreen(
                     InvariantConflictBanner(conflict, onDismiss = { viewModel.dismissConflict(conflict.id) })
                 }
 
-                state.messages.forEachIndexed { index, msg ->
-                    val prevPhase = state.messages.getOrNull(index - 1)?.phase
+                val visibleMessages = state.messages.filter { it.type != MessageType.AUTO_TRIGGER }
+                visibleMessages.forEachIndexed { index, msg ->
+                    val prevPhase = visibleMessages.getOrNull(index - 1)?.phase
                     if (index == 0 || (msg.phase.isNotEmpty() && msg.phase != prevPhase)) {
                         item(key = "phase_${msg.phase}_$index") { PhaseDivider(phase = msg.phase) }
                     }
@@ -327,6 +327,12 @@ fun TransitionScreen(
                     }
                 }
 
+                if (state.isArbiterChecking) {
+                    item {
+                        ArbiterCheckingBanner()
+                    }
+                }
+
                 if (state.task?.hasPlan == true) {
                     item { PlanReadyHint() }
                 }
@@ -336,7 +342,9 @@ fun TransitionScreen(
                 text         = state.inputText,
                 onTextChange = viewModel::onInputChanged,
                 onSend       = viewModel::sendMessage,
+                onStop       = viewModel::stopGeneration,
                 enabled      = !state.isLoading,
+                isGenerating = state.isLoading || state.streamingText.isNotEmpty() || state.isArbiterChecking,
                 placeholder  = if (state.task == null) "Опишите задачу..." else "Введите сообщение..."
             )
         }
@@ -361,29 +369,32 @@ private fun CompactStatePanel(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TaskState.entries
-                    .filter { it != TaskState.IDLE }
-                    .forEach { s ->
-                        StateBadge(
-                            label    = stateLabel(s),
-                            isActive = s == task.state,
-                            isPast   = s.ordinal < task.state.ordinal
-                        )
-                        if (s != TaskState.DONE) {
-                            Text("›", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline)
-                        }
+            // State breadcrumb
+            TaskState.entries
+                .filter { it != TaskState.IDLE }
+                .forEach { s ->
+                    StateBadge(
+                        label    = stateLabel(s),
+                        isActive = s == task.state,
+                        isPast   = s.ordinal < task.state.ordinal
+                    )
+                    if (s != TaskState.DONE) {
+                        Text("›", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline)
                     }
-            }
+                }
 
+            // Separator
+            Text("·", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline)
+
+            // Context indicators
             Surface(
                 shape    = RoundedCornerShape(20.dp),
                 color    = MaterialTheme.colorScheme.surfaceVariant,
@@ -480,6 +491,34 @@ private fun SheetSection(
 // Day 15: every rejected attempt surfaces here so the user can see
 //         exactly which transition was blocked and why.
 
+// ── Arbiter checking banner ───────────────────────────────────────────
+
+@Composable
+private fun ArbiterCheckingBanner() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier    = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color       = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        Text(
+            text  = "🤖 Арбитр проверяет план...",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+    }
+}
+
+// ── Rejected transition banner ────────────────────────────────────────
+
 @Composable
 private fun RejectedTransitionBanner(rejected: RejectedTransitionEvent, onDismiss: () -> Unit) {
     Row(
@@ -515,36 +554,45 @@ private fun RejectedTransitionBanner(rejected: RejectedTransitionEvent, onDismis
 
 @Composable
 private fun InvariantConflictBanner(conflict: InvariantConflict, onDismiss: () -> Unit) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.errorContainer)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.Start
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (conflict.isFinal)
-                    "⛔ Инвариант нарушен (повторная попытка не помогла)"
-                else
-                    "⚠️ Нарушен инвариант — агент переспрошен",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onErrorContainer
-            )
-            conflict.violations.forEach { v ->
-                Text(
-                    text  = "• [${v.invariant.key}] ${v.reason}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
-                )
+        Surface(
+            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (conflict.isFinal)
+                            "⛔ Инвариант нарушен (повторная попытка не помогла)"
+                        else
+                            "⚠️ Нарушен инвариант — агент переспрошен",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                    conflict.violations.forEach { v ->
+                        Text(
+                            text  = "• [${v.invariant.key}] ${v.reason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Закрыть",
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.size(14.dp))
+                }
             }
-        }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Outlined.Close, contentDescription = "Закрыть",
-                tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -637,7 +685,32 @@ private fun PhaseDivider(phase: String) {
 
 @Composable
 private fun MessageBubble(msg: ChatMessage, isStreaming: Boolean = false) {
-    val isUser = msg.role == "user"
+    // INVARIANT_VIOLATION and ARBITER_VERDICT (rejected) — left tertiaryContainer bubble
+    val isRejectedArbiter = msg.type == MessageType.ARBITER_VERDICT && msg.content.startsWith("❌")
+    if (msg.type == MessageType.INVARIANT_VIOLATION || isRejectedArbiter) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer
+            ) {
+                Text(
+                    text     = msg.content,
+                    style    = MaterialTheme.typography.bodyMedium,
+                    color    = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+        return
+    }
+    // ARBITER_VERDICT approved (✅) — fall through to render as assistant bubble
+
+    val isUser = msg.role == "user" && msg.type == MessageType.CHAT
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
         Box(
             modifier = Modifier
@@ -696,7 +769,9 @@ private fun stateLabel(state: TaskState) = when (state) {
 @Composable
 private fun InputBar(
     text: String, onTextChange: (String) -> Unit,
-    onSend: () -> Unit, enabled: Boolean, placeholder: String = "Введите сообщение..."
+    onSend: () -> Unit, onStop: () -> Unit,
+    enabled: Boolean, isGenerating: Boolean,
+    placeholder: String = "Введите сообщение..."
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -709,8 +784,18 @@ private fun InputBar(
             placeholder = { Text(placeholder) },
             shape = RoundedCornerShape(24.dp), maxLines = 4
         )
-        IconButton(onClick = onSend, enabled = enabled && text.isNotBlank()) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+        if (isGenerating) {
+            IconButton(onClick = onStop) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "Остановить",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        } else {
+            IconButton(onClick = onSend, enabled = enabled && text.isNotBlank()) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+            }
         }
     }
 }

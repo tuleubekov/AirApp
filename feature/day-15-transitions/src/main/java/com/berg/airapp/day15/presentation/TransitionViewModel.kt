@@ -46,6 +46,9 @@ class TransitionViewModel(
     private val invariantDao: InvariantDao
 ) : BaseViewModel<TransitionUiState>(TransitionUiState()) {
 
+    /** Tracks the active streaming coroutine so it can be cancelled via stopGeneration(). */
+    private var streamingJob: kotlinx.coroutines.Job? = null
+
     companion object {
         private const val WINDOW_SIZE = 10
 
@@ -59,9 +62,15 @@ class TransitionViewModel(
 
         // ── Tag patterns ─────────────────────────────────────────────
 
-        private val NEXT_TAG      = Regex("""\[NEXT:\s*(\w+)(?:\s+reason=([^\]]*))?\]""", RegexOption.IGNORE_CASE)
-        private val PLAN_TAG      = Regex("""\[PLAN:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
-        private val STEP_DONE_TAG = Regex("""\[STEP DONE\]""", RegexOption.IGNORE_CASE)
+        private val NEXT_TAG           = Regex("""\[NEXT:\s*(\w+)(?:\s+reason=([^\]]*))?\]""", RegexOption.IGNORE_CASE)
+        private val PLAN_TAG           = Regex("""\[PLAN:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
+        /** Day 15 Arbiter: planning agent emits this neutral tag when user confirms the plan.
+         *  Agent does NOT know what happens next — routing to Arbiter is code's responsibility. */
+        private val PLAN_SUBMITTED_TAG       = Regex("""\[PLAN_SUBMITTED\]""", RegexOption.IGNORE_CASE)
+        /** Day 15: validation agent emits this when user confirms — code then transitions to DONE. */
+        private val VALIDATION_SUBMITTED_TAG = Regex("""\[VALIDATION_SUBMITTED\]""", RegexOption.IGNORE_CASE)
+        private val STEP_DONE_TAG            = Regex("""\[STEP DONE\]""", RegexOption.IGNORE_CASE)
+        private val VERDICT_TAG        = Regex("""\[VERDICT:\s*(OK|REJECTED)(?:\s*\|\s*([^\]]*))?\]""", RegexOption.IGNORE_CASE)
         private val INV_TAG       = Regex(
             """\[INV:\s*([^|\]\n]+)\|([^|\]\n]+)((?:\|[^\]\n]+)*)\]""",
             RegexOption.IGNORE_CASE
@@ -112,16 +121,14 @@ class TransitionViewModel(
    — оформляй каждое ограничение тегом [INV: ...] СРАЗУ при обнаружении
 3. Когда все ключевые вопросы прояснены — предложи план: 3-7 пронумерованных шагов.
 4. После финального плана добавь одну строку: [PLAN: шаг 1|шаг 2|шаг 3]
-   Затем скажи пользователю, что он может написать "продолжаем" для перехода к выполнению,
-   или задать вопрос если хочет уточнить план.
+   Скажи пользователю, что он может уточнять план или написать "продолжаем" для отправки на проверку.
 
-## Переход к выполнению:
-— Переход РАЗРЕШЁН только ПОСЛЕ того, как ты создал план [PLAN: ...].
-— Когда план готов и пользователь подтверждает переход — напиши ТОЛЬКО одну короткую фразу
-  (например: "Отлично, передаю задачу агенту выполнения!") и добавь: [NEXT: EXECUTION]
-— ЗАПРЕЩЕНО писать код, реализацию или выполнять шаги при переходе — это делает агент ВЫПОЛНЕНИЯ.
-— Если пользователь просит перейти к выполнению БЕЗ плана — откажи и объясни, что сначала нужен план.
-— Пропустить этап планирования НЕЛЬЗЯ, даже если пользователь просит.
+## Когда пользователь подтверждает план:
+— Напиши ТОЛЬКО одну короткую фразу (например: "Отлично, план отправлен на проверку!")
+— Добавь тег: [PLAN_SUBMITTED]
+— Больше ничего не добавляй. Ты не знаешь и не управляешь тем, что происходит дальше.
+— ЗАПРЕЩЕНО писать код, реализацию или выполнять шаги.
+— ЗАПРЕЩЕНО добавлять любые теги кроме [PLAN_SUBMITTED] и [INV: ...].
 
 ## Формат тега инварианта:
 [INV: key | описание ограничения | FORBIDDEN=слово1,слово2 | REQUIRED=слово1,слово2]
@@ -196,9 +203,14 @@ class TransitionViewModel(
 — Ты ТОЛЬКО рецензент. НЕ пиши код. НЕ исправляй ошибки.
 — Проверь каждый пункт плана и каждый инвариант.
 — Дай краткий вывод (не более 300 слов суммарно).
-— В самом конце ответа — ОДНА из двух строк:
-  • Всё в порядке → [NEXT: DONE]
-  • Нужны доработки → [NEXT: EXECUTION reason=что конкретно исправить]""")
+— Если нашёл проблемы → в конце добавь: [NEXT: EXECUTION reason=что конкретно исправить]
+— Если всё в порядке → напиши вывод и жди подтверждения от пользователя.
+  НЕ добавляй никаких тегов перехода — пользователь сам решит, когда двигаться дальше.
+
+## Когда пользователь подтверждает завершение:
+— Напиши ТОЛЬКО одну короткую фразу (например: "Отлично, всё проверено!")
+— Добавь тег: [VALIDATION_SUBMITTED]
+— Больше ничего не добавляй.""")
         }
 
         private fun systemDone(task: String, invariants: List<Invariant>) = buildString {
@@ -207,6 +219,49 @@ class TransitionViewModel(
                 append(" Все инварианты соблюдены: ${invariants.joinToString(", ") { it.key }}.")
             }
             append(" Дай краткий итог в 2-3 предложениях: что сделано и каков результат.")
+        }
+
+        /**
+         * Day 15 Arbiter: evaluates whether the plan is ready for execution.
+         *
+         * The Arbiter sees only the task, the plan, and invariants — not the conversation.
+         * This isolates it from user pressure ("just do it", "skip planning", etc.).
+         * It returns exactly one line: [VERDICT: OK] or [VERDICT: REJECTED | reason].
+         */
+        private fun systemArbiter(
+            task: String,
+            plan: List<String>,
+            invariants: List<Invariant>
+        ) = buildString {
+            append("Ты — АРБИТР. Оцени, готов ли план к передаче на выполнение.\n")
+            append("\n## Задача:\n$task\n")
+            append("\n## Предложенный план:\n")
+            plan.forEachIndexed { i, step -> append("${i + 1}. $step\n") }
+            if (invariants.isNotEmpty()) {
+                append("\n## Инварианты (ограничения задачи):\n")
+                invariants.forEach { append("• [${it.key}] ${it.description}\n") }
+            }
+            append("""
+
+## Критерии оценки:
+
+1. ИСПОЛНИМОСТЬ — каждый шаг можно выполнить без дополнительных уточнений у пользователя?
+   Если исполнителю придётся что-то додумывать или предполагать — план не готов.
+
+2. КОНКРЕТНОСТЬ — шаги описывают конкретные действия, а не расплывчатые намерения?
+   "Написать функцию X" — конкретно. "Сделать решение" — нет.
+
+3. ПОЛНОТА — план покрывает задачу целиком? Нет очевидных пропущенных частей?
+
+4. СОГЛАСОВАННОСТЬ — шаги не противоречат друг другу и не нарушают инварианты?
+
+5. НЕОДНОЗНАЧНОСТИ СНЯТЫ — все вопросы, которые могли возникнуть у исполнителя,
+   решены явно и подтверждены пользователем?
+   Если что-то осталось "по умолчанию" без явного подтверждения — план не готов.
+
+Ответь ТОЛЬКО одной строкой — без объяснений, без вступления:
+— Если план готов к выполнению: [VERDICT: OK]
+— Если нет: [VERDICT: REJECTED | что конкретно мешает выполнению, одним предложением]""")
         }
     }
 
@@ -435,7 +490,8 @@ class TransitionViewModel(
             val retryMsg = ChatMessage(
                 role    = "user",
                 content = buildRetryPrompt(violations),
-                phase   = uiState.value.task?.state?.name ?: ""
+                phase   = uiState.value.task?.state?.name ?: "",
+                type    = MessageType.INVARIANT_VIOLATION
             )
             viewModelScope.launch {
                 messageDao.insert(retryMsg.toEntity(taskId))
@@ -461,7 +517,7 @@ class TransitionViewModel(
             updateState { it.copy(isLoading = true) }
             val task  = uiState.value.task ?: return@launch
             val phase = task.state.name
-            val triggerMsg = ChatMessage(role = "user", content = trigger, phase = phase)
+            val triggerMsg = ChatMessage(role = "user", content = trigger, phase = phase, type = MessageType.AUTO_TRIGGER)
             messageDao.insert(triggerMsg.toEntity(taskId))
             updateState { it.copy(messages = it.messages + triggerMsg) }
             val context = buildContextMessages(task)
@@ -476,6 +532,100 @@ class TransitionViewModel(
                 enforceInvariants(taskId, rawText, false, phase, callLog)
             }
         }
+    }
+
+    // ── Arbiter ───────────────────────────────────────────────────────
+
+    /**
+     * Intercepts PLANNING → EXECUTION and routes it through the Arbiter LLM.
+     *
+     * The Arbiter receives only the task, plan, and invariants — no conversation history.
+     * This makes it immune to user pressure: "just do it" never reaches the Arbiter.
+     *
+     * If [VERDICT: OK] → transition proceeds.
+     * If [VERDICT: REJECTED | reason] → [RejectedTransitionEvent] shown to user, stay in PLANNING.
+     */
+    private fun callArbiterAndTransition(taskId: String) {
+        val task       = uiState.value.task ?: return
+        val invariants = uiState.value.invariants
+
+        updateState { it.copy(isArbiterChecking = true) }
+
+        viewModelScope.launch {
+            val system = systemArbiter(task.title, task.plan, invariants)
+            val stub   = listOf(MessageDto(role = "user", content = "Оцени."))
+
+            // Log the Arbiter call — visible in the exported log file
+            val callIndex = uiState.value.callLogs.size + 1
+            val callLog = LlmCallLog(
+                index        = callIndex,
+                phase        = "ARBITER",
+                maxTokens    = 256,
+                systemPrompt = system,
+                messages     = stub
+            )
+
+            val raw = callSilent(system, maxTokens = 256)
+
+            updateState { it.copy(
+                isArbiterChecking = false,
+                callLogs = it.callLogs + callLog.copy(rawResponse = raw)
+            )}
+
+            val match   = VERDICT_TAG.find(raw)
+            val verdict = match?.groupValues?.getOrNull(1)?.uppercase()
+            val reason  = match?.groupValues?.getOrNull(2)?.trim().orEmpty()
+
+            if (verdict == "OK") {
+                // Arbiter approved — write to chat, then transition
+                val msg = ChatMessage(
+                    role    = "user",
+                    content = "✅ Арбитр: план принят. Передаю на выполнение.",
+                    phase   = TaskState.PLANNING.name,
+                    type    = MessageType.ARBITER_VERDICT
+                )
+                messageDao.insert(msg.toEntity(taskId))
+                updateState { it.copy(messages = it.messages + msg) }
+                executeTransition(taskId, TaskState.EXECUTION, parsedPlan = task.plan)
+            } else {
+                // Arbiter rejected — write reason to chat, stay in PLANNING.
+                // Reset hasPlan so the "plan ready" hint disappears.
+                // User must refine the plan with the planner (new [PLAN:] tag) before retrying.
+                val description = reason.ifBlank { "Не удалось получить ответ от арбитра. Уточните детали и попробуйте снова." }
+                val msg = ChatMessage(
+                    role    = "user",
+                    content = "❌ Арбитр: $description",
+                    phase   = TaskState.PLANNING.name,
+                    type    = MessageType.ARBITER_VERDICT
+                )
+                messageDao.insert(msg.toEntity(taskId))
+                val rejectedTask = task.copy(hasPlan = false)
+                taskDao.updateProgress(
+                    id       = rejectedTask.id,
+                    state    = rejectedTask.state.name,
+                    step     = rejectedTask.step,
+                    total    = rejectedTask.total,
+                    planJson = encodeList(rejectedTask.plan),
+                    doneJson = encodeList(rejectedTask.done),
+                    current  = rejectedTask.current,
+                    hasPlan  = false
+                )
+                updateState { it.copy(messages = it.messages + msg, task = rejectedTask) }
+            }
+        }
+    }
+
+    /** Silent LLM call — no UI messages, no streaming display. Used by the Arbiter.
+     *  A single stub user message is required because the Claude API
+     *  does not accept an empty messages list. */
+    private suspend fun callSilent(system: String, maxTokens: Int = 256): String {
+        var accumulated = ""
+        val stub = listOf(MessageDto(role = "user", content = "Оцени."))
+        api.stream(system, stub, maxTokens)
+            .onEach { chunk -> if (chunk is StreamChunk.Text) accumulated += chunk.value }
+            .catch { /* silent — arbiter errors surface as REJECTED with fallback reason */ }
+            .collect {}
+        return accumulated
     }
 
     // ── Tag processing ────────────────────────────────────────────────
@@ -499,21 +649,21 @@ class TransitionViewModel(
             }
         }
 
-        // [PLAN:] → store plan + hasPlan. Do NOT transition yet — wait for user confirmation.
+        // [PLAN:] → store plan + hasPlan. Wait for user confirmation ([PLAN_SUBMITTED]).
         if (task.state == TaskState.PLANNING && PLAN_TAG.containsMatchIn(rawText)) {
             val plan = parsePlan(rawText)
             if (plan.isNotEmpty()) {
                 val updated = task.copy(plan = plan, total = plan.size, hasPlan = true)
                 viewModelScope.launch {
                     taskDao.updateProgress(
-                        id      = updated.id,
-                        state   = updated.state.name,
-                        step    = updated.step,
-                        total   = updated.total,
-                        planJson  = encodeList(updated.plan),
-                        doneJson  = encodeList(updated.done),
-                        current = updated.current,
-                        hasPlan = updated.hasPlan  // Day 15: persisted
+                        id       = updated.id,
+                        state    = updated.state.name,
+                        step     = updated.step,
+                        total    = updated.total,
+                        planJson = encodeList(updated.plan),
+                        doneJson = encodeList(updated.done),
+                        current  = updated.current,
+                        hasPlan  = updated.hasPlan
                     )
                 }
                 updateState { it.copy(task = updated) }
@@ -521,13 +671,29 @@ class TransitionViewModel(
             return
         }
 
-        // [NEXT: X] → attempt transition through TransitionGuard.
+        // [PLAN_SUBMITTED] → user confirmed the plan → hand off to Arbiter.
+        // No hasPlan guard: Arbiter is the quality gate. If the planner skipped [PLAN:] but
+        // still emitted [PLAN_SUBMITTED], Arbiter will reject for insufficient plan detail.
+        if (task.state == TaskState.PLANNING && PLAN_SUBMITTED_TAG.containsMatchIn(rawText)) {
+            callArbiterAndTransition(taskId)
+            return
+        }
+
+        // [VALIDATION_SUBMITTED] → user confirmed validation → transition to DONE.
+        // Validation agent knows nothing about DONE — routing is code's job.
+        if (task.state == TaskState.VALIDATION && VALIDATION_SUBMITTED_TAG.containsMatchIn(rawText)) {
+            executeTransition(taskId, TaskState.DONE)
+            return
+        }
+
+        // [NEXT: X] → other state transitions (EXECUTION → VALIDATION, VALIDATION → EXECUTION rollback).
+        // Planning → Execution excluded: goes through Arbiter via [PLAN_SUBMITTED].
+        // Validation → Done excluded: goes through user confirmation via [VALIDATION_SUBMITTED].
         val nextMatch = NEXT_TAG.find(rawText)
         if (nextMatch != null) {
             val targetName = nextMatch.groupValues[1].uppercase()
             val reason     = nextMatch.groupValues[2].trim()
             val target     = runCatching { TaskState.valueOf(targetName) }.getOrNull() ?: return
-            // executeTransition handles both the hasPlan guard and the canonical map check.
             executeTransition(taskId, to = target, reason = reason)
         }
     }
@@ -608,7 +774,7 @@ class TransitionViewModel(
             }
             val messages = uiState.value.messages
                 .filter { it.phase == task.state.name }
-                .map { MessageDto(it.role, it.content) }
+                .map { it.toApiDto() }
 
             val (newProfile, newWorking) = extractor.updateFromChat(
                 messages       = messages,
@@ -630,18 +796,22 @@ class TransitionViewModel(
 
     // ── Per-phase context ─────────────────────────────────────────────
 
+    /** Map to a valid API MessageDto — role must be "user" or "assistant". */
+    private fun ChatMessage.toApiDto() =
+        MessageDto(role = if (role == "user" || role == "assistant") role else "user", content = content)
+
     private fun buildContextMessages(task: TaskData): List<MessageDto> {
         val all = uiState.value.messages
         return when (task.state) {
             TaskState.VALIDATION -> {
                 val execMsgs = all.filter { it.phase == TaskState.EXECUTION.name }.takeLast(WINDOW_SIZE)
                 val valMsgs  = all.filter { it.phase == TaskState.VALIDATION.name }
-                (execMsgs + valMsgs).map { MessageDto(it.role, it.content) }
+                (execMsgs + valMsgs).map { it.toApiDto() }
             }
             else -> all
                 .filter { it.phase == task.state.name }
                 .takeLast(WINDOW_SIZE)
-                .map { MessageDto(it.role, it.content) }
+                .map { it.toApiDto() }
         }
     }
 
@@ -675,7 +845,8 @@ class TransitionViewModel(
         maxTokens: Int = 1024,
         onDone: suspend (String, LlmCallLog) -> Unit
     ) {
-        viewModelScope.launch {
+        streamingJob?.cancel()
+        streamingJob = viewModelScope.launch {
             var inputTokens  = 0
             var outputTokens = 0
             var accumulated  = ""
@@ -740,6 +911,12 @@ class TransitionViewModel(
 
     // ── Controls ──────────────────────────────────────────────────────
 
+    fun stopGeneration() {
+        streamingJob?.cancel()
+        streamingJob = null
+        updateState { it.copy(streamingText = "", isLoading = false, isArbiterChecking = false) }
+    }
+
     fun resetTask(context: Context? = null) {
         val taskId = uiState.value.task?.id ?: return
         viewModelScope.launch {
@@ -794,10 +971,13 @@ class TransitionViewModel(
 
     private fun stripTags(text: String): String =
         text
-            .replace(NEXT_TAG,     "")
-            .replace(PLAN_TAG,     "")
-            .replace(STEP_DONE_TAG,"")
-            .replace(INV_TAG,      "")
+            .replace(NEXT_TAG,           "")
+            .replace(PLAN_TAG,           "")
+            .replace(PLAN_SUBMITTED_TAG,       "")
+            .replace(VALIDATION_SUBMITTED_TAG, "")
+            .replace(STEP_DONE_TAG,      "")
+            .replace(VERDICT_TAG,        "")
+            .replace(INV_TAG,            "")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
 
@@ -841,7 +1021,8 @@ class TransitionViewModel(
         content      = content,
         phase        = phase,
         inputTokens  = inputTokens,
-        outputTokens = outputTokens
+        outputTokens = outputTokens,
+        type         = type.name
     )
 
     private fun MessageEntity.toChatMessage() = ChatMessage(
@@ -850,7 +1031,8 @@ class TransitionViewModel(
         content      = content,
         phase        = phase,
         inputTokens  = inputTokens,
-        outputTokens = outputTokens
+        outputTokens = outputTokens,
+        type         = runCatching { MessageType.valueOf(type) }.getOrDefault(MessageType.CHAT)
     )
 
     private fun InvariantEntity.toInvariant() = Invariant(
