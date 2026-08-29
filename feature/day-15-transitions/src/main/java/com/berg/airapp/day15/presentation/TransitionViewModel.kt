@@ -46,8 +46,9 @@ class TransitionViewModel(
         val snapshot = repository.loadLatest() ?: return
         // planRejected is not a column — derive it, so a restart does not resurrect the
         // "План готов" hint underneath a rejection that is still the last word in the chat.
-        val rejected = snapshot.messages.lastOrNull { it.type == MessageType.ARBITER_VERDICT }
-            ?.content?.startsWith("❌") == true
+        val rejected = snapshot.messages
+            .lastOrNull { it.type == MessageType.ARBITER_APPROVED || it.type == MessageType.ARBITER_REJECTED }
+            ?.type == MessageType.ARBITER_REJECTED
         store.update {
             it.copy(
                 task          = snapshot.task,

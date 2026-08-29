@@ -12,9 +12,17 @@ import java.util.UUID
 enum class MessageType {
     /** Regular user or assistant chat bubble. */
     CHAT,
-    /** Arbiter verdict — left-aligned tertiaryContainer bubble. */
+    /** The Arbiter approved the plan. */
+    ARBITER_APPROVED,
+    /** The Arbiter refused the plan, with its reason. */
+    ARBITER_REJECTED,
+    /**
+     * Legacy: rows written before approval and rejection became separate kinds, when the two
+     * were told apart by the emoji the message text happened to start with. Never produced any
+     * more; kept so old rows still render as an app message rather than as the user's own.
+     */
     ARBITER_VERDICT,
-    /** Invariant violation retry prompt — same visual as ARBITER_VERDICT. */
+    /** Invariant violation retry prompt — same visual as a rejected verdict. */
     INVARIANT_VIOLATION,
     /**
      * Auto-generated orchestration trigger ("Начни шаг 1", "Продолжай", etc.).

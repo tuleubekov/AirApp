@@ -554,7 +554,7 @@ class AgentOrchestrator(
                     dispatch(TransitionRequest.ArbiterVerdict(approved = true)) {
                         appendAppMessage(
                             taskId, "✅ Арбитр: план принят. Передаю на выполнение.",
-                            TaskState.PLANNING, MessageType.ARBITER_VERDICT
+                            TaskState.PLANNING, MessageType.ARBITER_APPROVED
                         )
                     }
 
@@ -563,7 +563,7 @@ class AgentOrchestrator(
                     // it and resubmits. Clearing it made the next submission produce "план принят"
                     // and "план ещё не сформирован" in the same frame, forever.
                     val description = verdict.reason.ifBlank { "План не готов к выполнению — уточните детали." }
-                    appendAppMessage(taskId, "❌ Арбитр: $description", TaskState.PLANNING, MessageType.ARBITER_VERDICT)
+                    appendAppMessage(taskId, "❌ Арбитр: $description", TaskState.PLANNING, MessageType.ARBITER_REJECTED)
                     store.update { it.copy(planRejected = true) }
                 }
 
