@@ -41,10 +41,13 @@ class TransitionPromptsTest {
     }
 
     @Test
-    fun `arbiter asks for exactly one verdict line`() {
+    fun `arbiter is asked for typed fields, not for a tag`() {
+        // The verdict travels through a JSON schema now, so the prompt describes the fields and
+        // must not teach a tag that nothing parses any more.
         val prompt = TransitionPrompts.arbiter("задача", listOf("шаг"), emptyList())
-        assertTrue(prompt.contains("[VERDICT: OK]"))
-        assertTrue(prompt.contains("[VERDICT: REJECTED"))
+        assertTrue(prompt.contains("approved"))
+        assertTrue(prompt.contains("reason"))
+        assertFalse(prompt.contains("[VERDICT:"))
     }
 
     // ── Invariants reach every phase that must respect them ───────────

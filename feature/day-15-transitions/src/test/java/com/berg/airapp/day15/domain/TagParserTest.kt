@@ -126,33 +126,6 @@ class TagParserTest {
         assertEquals(emptyList<ParsedInvariant>(), TagParser.parse("[INV: key |   ]").invariants)
     }
 
-    // ── Verdict ───────────────────────────────────────────────────────
-
-    @Test
-    fun `verdict OK parses`() {
-        assertEquals(Verdict.Ok, TagParser.parseVerdict("[VERDICT: OK]"))
-    }
-
-    @Test
-    fun `verdict REJECTED carries its reason`() {
-        val v = TagParser.parseVerdict("[VERDICT: REJECTED | шаг 3 не конкретен]")
-        assertEquals(Verdict.Rejected("шаг 3 не конкретен"), v)
-    }
-
-    @Test
-    fun `an unparseable verdict is null, never a rejection`() {
-        // Distinguishing these is what stops a transport failure being reported to the user
-        // as a plan-quality judgement.
-        assertNull(TagParser.parseVerdict(""))
-        assertNull(TagParser.parseVerdict("VERDICT: OK"))
-    }
-
-    @Test
-    fun `a fenced verdict still parses`() {
-        // The Arbiter's whole output is the verdict, so fences must not hide it.
-        assertEquals(Verdict.Ok, TagParser.parseVerdict("```\n[VERDICT: OK]\n```"))
-    }
-
     // ── Display ───────────────────────────────────────────────────────
 
     @Test

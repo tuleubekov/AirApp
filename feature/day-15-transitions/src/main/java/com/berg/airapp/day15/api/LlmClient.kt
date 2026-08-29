@@ -2,6 +2,7 @@ package com.berg.airapp.day15.api
 
 import com.berg.airapp.day15.api.dto.MessageDto
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.JsonObject
 
 /**
  * The model, as the agent sees it.
@@ -21,6 +22,19 @@ interface LlmClient {
     suspend fun complete(
         systemPrompt: String,
         userMessage: String,
+        maxTokens: Int = 512
+    ): String
+
+    /**
+     * A single call whose answer is constrained to [schema], returned as raw JSON.
+     *
+     * For answers that are a decision rather than prose: the model cannot reply in a shape the
+     * caller has to guess at, so "unparseable" stops being confusable with "negative".
+     */
+    suspend fun structured(
+        systemPrompt: String,
+        userMessage: String,
+        schema: JsonObject,
         maxTokens: Int = 512
     ): String
 }

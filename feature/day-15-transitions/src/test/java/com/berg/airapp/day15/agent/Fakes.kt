@@ -11,6 +11,7 @@ import com.berg.airapp.day15.domain.TaskData
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonObject
 
 /**
  * A model that answers from a script.
@@ -34,6 +35,12 @@ class FakeLlmClient(private vararg val replies: String) : LlmClient {
     /** Answers handed to `complete()` — the memory extractor's two calls per user turn. */
     var completion: String = "{}"
 
+    /** The Arbiter's answer, as the schema-constrained JSON it now comes back as. */
+    var verdict: String = """{"approved": true, "reason": ""}"""
+
+    /** Every schema-constrained call, so a test can assert what the Arbiter was shown. */
+    val structuredCalls = mutableListOf<String>()
+
     override fun stream(systemPrompt: String, messages: List<MessageDto>, maxTokens: Int): Flow<StreamChunk> {
         calls += systemPrompt to messages
         val reply = replies.getOrElse(next++) { "" }
@@ -53,6 +60,16 @@ class FakeLlmClient(private vararg val replies: String) : LlmClient {
     }
 
     override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int) = completion
+
+    override suspend fun structured(
+        systemPrompt: String,
+        userMessage: String,
+        schema: JsonObject,
+        maxTokens: Int
+    ): String {
+        structuredCalls += systemPrompt
+        return verdict
+    }
 }
 
 /** Remembers what was written, so assertions can be about persistence rather than about Room. */

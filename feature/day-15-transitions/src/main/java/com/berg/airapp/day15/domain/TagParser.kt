@@ -29,7 +29,6 @@ object TagParser {
     private val VALIDATION_SUBMITTED_TAG = Regex("""\[VALIDATION_SUBMITTED\]""", RegexOption.IGNORE_CASE)
 
     private val STEP_DONE_TAG = Regex("""\[STEP DONE\]""", RegexOption.IGNORE_CASE)
-    private val VERDICT_TAG   = Regex("""\[VERDICT:\s*(OK|REJECTED)(?:\s*\|\s*([^\]]*))?\]""", RegexOption.IGNORE_CASE)
     private val INV_TAG       = Regex(
         """\[INV:\s*([^|\]\n]+)\|([^|\]\n]+)((?:\|[^\]\n]+)*)\]""",
         RegexOption.IGNORE_CASE
@@ -38,13 +37,13 @@ object TagParser {
     /** Every pattern [strip] must remove. A new tag cannot be added without landing here. */
     private val ALL_TAGS = listOf(
         NEXT_TAG, PLAN_TAG, PLAN_SUBMITTED_TAG, VALIDATION_SUBMITTED_TAG,
-        STEP_DONE_TAG, VERDICT_TAG, INV_TAG
+        STEP_DONE_TAG, INV_TAG
     )
 
     /** Openers used to tell a half-streamed tag from an ordinary `[` in prose. */
     private val TAG_OPENERS = listOf(
         "[NEXT:", "[PLAN:", "[PLAN_SUBMITTED]", "[VALIDATION_SUBMITTED]",
-        "[STEP DONE]", "[VERDICT:", "[INV:"
+        "[STEP DONE]", "[INV:"
     )
 
     /**
@@ -91,22 +90,6 @@ object TagParser {
             invariants          = parseInvariants(text),
             fencedTagIgnored    = hasControlTag(raw) && !hasControlTag(text)
         )
-    }
-
-    /**
-     * The Arbiter's verdict.
-     *
-     * Parsed on the raw text: the Arbiter's whole output is a verdict line, so a model that wraps
-     * it in a fence must still be understood. Returns null when nothing parses — the caller treats
-     * that as "arbiter unavailable", never as a rejection.
-     */
-    fun parseVerdict(raw: String): Verdict? {
-        val match = VERDICT_TAG.find(raw) ?: return null
-        return if (match.groupValues[1].equals("OK", ignoreCase = true)) {
-            Verdict.Ok
-        } else {
-            Verdict.Rejected(match.groupValues.getOrNull(2)?.trim().orEmpty())
-        }
     }
 
     private fun parsePlan(text: String): List<String> {
@@ -192,12 +175,6 @@ data class ParsedInvariant(
         forbidden   = forbiddenRaw.toKeywordList(),
         required    = requiredRaw.toKeywordList()
     )
-}
-
-/** The Arbiter's answer. Absence of a verdict is not a rejection — see [TagParser.parseVerdict]. */
-sealed interface Verdict {
-    data object Ok : Verdict
-    data class Rejected(val reason: String) : Verdict
 }
 
 /** Splits the comma-joined form used by both the `[INV:]` tag and the invariant table. */

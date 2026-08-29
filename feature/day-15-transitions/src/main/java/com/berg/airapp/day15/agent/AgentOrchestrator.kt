@@ -4,6 +4,7 @@ import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.dto.MessageDto
 import com.berg.airapp.day15.data.TaskRepository
+import com.berg.airapp.day15.domain.ArbiterProtocol
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.InvariantCheckResult
@@ -530,10 +531,10 @@ class AgentOrchestrator(
                 messages     = ARBITER_STUB.toLogged()
             )
 
-            val result  = callSilent(system, TransitionPrompts.ARBITER_MAX_TOKENS)
+            val result  = askArbiter(system)
             val raw     = result.getOrDefault("")
             val verdict = result.fold(
-                onSuccess = ::parseVerdict,
+                onSuccess = ::readVerdict,
                 onFailure = { ArbiterVerdict.Unavailable(it.errorMessage()) }
             )
 
@@ -582,31 +583,32 @@ class AgentOrchestrator(
     }
 
     /**
-     * Silent LLM call — no UI messages, no streaming display. Used by the Arbiter.
+     * Silent, schema-constrained call — no UI messages, no streaming display.
      *
-     * Returns a [Result] instead of a bare String: a swallowed error used to read back as an empty
-     * response, which parsed as "no verdict" and was reported as a plan-quality rejection.
+     * Returns a [Result] rather than a bare String: a swallowed error used to read back as an
+     * empty response, which parsed as "no verdict" and was reported as a plan-quality rejection.
      */
-    private suspend fun callSilent(system: String, maxTokens: Int): Result<String> {
-        val accumulated = StringBuilder()
-        return try {
-            api.stream(system, ARBITER_STUB, maxTokens)
-                .onEach { chunk -> if (chunk is StreamChunk.Text) accumulated.append(chunk.value) }
-                .collect {}
-            Result.success(accumulated.toString())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    private suspend fun askArbiter(system: String): Result<String> = try {
+        Result.success(
+            api.structured(
+                systemPrompt = system,
+                userMessage  = ARBITER_STUB.single().content,
+                schema       = ArbiterProtocol.SCHEMA,
+                maxTokens    = TransitionPrompts.ARBITER_MAX_TOKENS
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
-    /** An unparseable verdict is [ArbiterVerdict.Unavailable], never a rejection. */
-    private fun parseVerdict(raw: String): ArbiterVerdict =
-        when (val verdict = TagParser.parseVerdict(raw)) {
+    /** An unreadable answer is [ArbiterVerdict.Unavailable], never a rejection. */
+    private fun readVerdict(raw: String): ArbiterVerdict =
+        when (val verdict = ArbiterProtocol.decode(raw)) {
             is Verdict.Ok       -> ArbiterVerdict.Approved
             is Verdict.Rejected -> ArbiterVerdict.Rejected(verdict.reason)
-            null                -> ArbiterVerdict.Unavailable("арбитр не вернул вердикт в ожидаемом формате")
+            null                -> ArbiterVerdict.Unavailable("арбитр вернул ответ, который не удалось прочитать")
         }
 
     private sealed interface ArbiterVerdict {

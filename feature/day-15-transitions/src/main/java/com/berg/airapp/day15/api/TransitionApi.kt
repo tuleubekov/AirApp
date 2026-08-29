@@ -1,6 +1,8 @@
 package com.berg.airapp.day15.api
 
 import com.berg.airapp.day15.api.dto.MessageDto
+import com.berg.airapp.day15.api.dto.OutputConfig
+import com.berg.airapp.day15.api.dto.OutputFormat
 import com.berg.airapp.day15.api.dto.TransitionRequest
 import com.berg.airapp.day15.api.dto.StreamEvent
 import io.ktor.client.HttpClient
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 sealed class StreamChunk {
     data class Text(val value: String) : StreamChunk()
@@ -38,12 +41,32 @@ class TransitionApi(
         systemPrompt: String,
         messages: List<MessageDto>,
         maxTokens: Int
+    ): Flow<StreamChunk> = stream(systemPrompt, messages, maxTokens, schema = null)
+
+    /**
+     * One SSE request. With a [schema] the model's answer is constrained to it and arrives as
+     * JSON text — no separate transport is needed, the deltas simply carry JSON instead of prose.
+     */
+    private fun stream(
+        systemPrompt: String,
+        messages: List<MessageDto>,
+        maxTokens: Int,
+        schema: JsonObject?
     ): Flow<StreamChunk> = channelFlow {
         client.preparePost(BASE_URL) {
             contentType(ContentType.Application.Json)
             header("x-api-key", apiKey)
             header("anthropic-version", ANTHROPIC_VERSION)
-            setBody(TransitionRequest(MODEL, maxTokens, systemPrompt, messages, stream = true))
+            setBody(
+                TransitionRequest(
+                    model        = MODEL,
+                    maxTokens    = maxTokens,
+                    system       = systemPrompt,
+                    messages     = messages,
+                    stream       = true,
+                    outputConfig = schema?.let { OutputConfig(OutputFormat(schema = it)) }
+                )
+            )
         }.execute { response ->
             if (response.status.value !in 200..299)
                 throw Exception("API error ${response.status.value}: ${response.body<String>()}")
@@ -67,9 +90,24 @@ class TransitionApi(
         }
     }
 
-    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): String {
+    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): String =
+        collectText(systemPrompt, userMessage, maxTokens, schema = null)
+
+    override suspend fun structured(
+        systemPrompt: String,
+        userMessage: String,
+        schema: JsonObject,
+        maxTokens: Int
+    ): String = collectText(systemPrompt, userMessage, maxTokens, schema)
+
+    private suspend fun collectText(
+        systemPrompt: String,
+        userMessage: String,
+        maxTokens: Int,
+        schema: JsonObject?
+    ): String {
         val result = StringBuilder()
-        stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens)
+        stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens, schema)
             .onEach { if (it is StreamChunk.Text) result.append(it.value) }
             .collect()
         return result.toString()

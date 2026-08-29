@@ -72,7 +72,7 @@ class AgentOrchestratorTest {
     private val fullRun = arrayOf(
         "План готов. [PLAN: раз|два|три]",
         "Отправляю на проверку. [PLAN_SUBMITTED]",
-        "[VERDICT: OK]",
+        // no verdict here: the Arbiter answers through a schema, not through the chat stream
         "Шаг 1 сделан. [STEP DONE]",
         "Шаг 2 сделан. [STEP DONE]",
         "Шаг 3 сделан. [STEP DONE]",
@@ -124,19 +124,20 @@ class AgentOrchestratorTest {
             advanceUntilIdle()
             confirmPlan(agent)
 
-            val (system, messages) = client.calls.first { "АРБИТР" in it.first }
+            val system = client.structuredCalls.single()
             assertTrue(system.contains("сделать парсер"))
             assertTrue(system.contains("раз"))
-            assertEquals("the Arbiter gets a stub, never the chat", 1, messages.size)
-            assertEquals("Оцени.", messages.single().content)
+            assertTrue("the Arbiter is asked for fields, not for a tag", system.contains("approved"))
+            assertTrue("and it never goes through the chat channel at all",
+                client.calls.none { (sys, _) -> "АРБИТР" in sys })
         }
 
     @Test
     fun `a rejected plan stays in planning and keeps hasPlan`() = agentTest(
         "Вот план. [PLAN: раз|два]",
-        "Отправляю. [PLAN_SUBMITTED]",
-        "[VERDICT: REJECTED | шаг 2 расплывчат]"
-    ) { agent, _ ->
+        "Отправляю. [PLAN_SUBMITTED]"
+    ) { agent, client ->
+        client.verdict = """{"approved": false, "reason": "шаг 2 расплывчат"}"""
         agent.startTask("задача")
         advanceUntilIdle()
         confirmPlan(agent)
@@ -148,11 +149,11 @@ class AgentOrchestratorTest {
     }
 
     @Test
-    fun `an unparseable verdict is reported as unavailable, not as a rejection`() = agentTest(
+    fun `an unreadable verdict is reported as unavailable, not as a rejection`() = agentTest(
         "Вот план. [PLAN: раз|два]",
-        "Отправляю. [PLAN_SUBMITTED]",
-        "Что-то пошло не так"
-    ) { agent, _ ->
+        "Отправляю. [PLAN_SUBMITTED]"
+    ) { agent, client ->
+        client.verdict = "Думаю, план хорош"      // prose where an object was required
         agent.startTask("задача")
         advanceUntilIdle()
         confirmPlan(agent)
@@ -165,8 +166,9 @@ class AgentOrchestratorTest {
 
     @Test
     fun `a failed Arbiter call is recorded with its reason`() = agentTest(
-        "План. [PLAN: раз]", "[PLAN_SUBMITTED]", "мусор"
-    ) { agent, _ ->
+        "План. [PLAN: раз]", "[PLAN_SUBMITTED]"
+    ) { agent, client ->
+        client.verdict = "мусор"
         agent.startTask("задача")
         advanceUntilIdle()
         confirmPlan(agent)
@@ -245,7 +247,6 @@ class AgentOrchestratorTest {
     fun `a violating answer is retried once, and the violating turn does not advance the plan`() = agentTest(
         "Ограничение. [INV: no_rxjava | Без RxJava | FORBIDDEN=RxJava]\nПлан. [PLAN: раз|два]",
         "[PLAN_SUBMITTED]",
-        "[VERDICT: OK]",
         "Беру RxJava. [STEP DONE]",
         "Переписал без него. [STEP DONE]"
     ) { agent, _ ->
