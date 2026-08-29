@@ -15,7 +15,14 @@ data class LlmCallLog(
     val rawResponse: String = "",
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
-    val invariantResults: List<InvariantCheckResult> = emptyList()
+    val invariantResults: List<InvariantCheckResult> = emptyList(),
+    /**
+     * Transport/parse failure for this call, if any.
+     *
+     * Without it a failed Arbiter call was indistinguishable from a silent one in the export:
+     * an empty rawResponse, no error, nothing to post-mortem.
+     */
+    val error: String = ""
 )
 
 data class InvariantCheckResult(
@@ -55,6 +62,13 @@ object LogExporter {
                 appendLine("← OUT: RESPONSE (raw)  📥${log.inputTokens} 📤${log.outputTokens}")
                 appendLine("─".repeat(40))
                 appendLine(log.rawResponse)
+                appendLine()
+            }
+
+            if (log.error.isNotEmpty()) {
+                appendLine("← OUT: ERROR")
+                appendLine("─".repeat(40))
+                appendLine("❌ ${log.error}")
                 appendLine()
             }
 

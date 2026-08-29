@@ -85,7 +85,13 @@ fun TransitionScreen(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.messages.size, state.conflictBanners.size, state.rejectedTransitions.size) {
+    LaunchedEffect(
+        state.messages.size,
+        state.conflictBanners.size,
+        state.rejectedTransitions.size,
+        state.transitionEvents.size,
+        state.arbiterUnavailable
+    ) {
         val count = listState.layoutInfo.totalItemsCount
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
@@ -293,14 +299,6 @@ fun TransitionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Day 15: rejected transitions are always shown — no silent drops.
-                items(state.rejectedTransitions, key = { it.id }) { rejected ->
-                    RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
-                }
-                items(state.conflictBanners, key = { it.id }) { conflict ->
-                    InvariantConflictBanner(conflict, onDismiss = { viewModel.dismissConflict(conflict.id) })
-                }
-
                 val visibleMessages = state.messages.filter { it.type != MessageType.AUTO_TRIGGER }
                 visibleMessages.forEachIndexed { index, msg ->
                     val prevPhase = visibleMessages.getOrNull(index - 1)?.phase
@@ -327,14 +325,48 @@ fun TransitionScreen(
                     }
                 }
 
+                // Banners live at the bottom, where the list is pinned by the auto-scroll effect.
+                // Rendered above the conversation they sat hundreds of dp off-screen, which made
+                // "a refusal is never silent" untrue in practice.
+                items(state.rejectedTransitions, key = { it.id }) { rejected ->
+                    RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
+                }
+                // Successful transitions and rollbacks — the reason string from [NEXT: X reason=...]
+                // reaches the user only here.
+                items(state.transitionEvents, key = { it.id }) { event ->
+                    TransitionEventBanner(event, onDismiss = { viewModel.dismissTransitionEvent(event.id) })
+                }
+                items(state.conflictBanners, key = { it.id }) { conflict ->
+                    InvariantConflictBanner(conflict, onDismiss = { viewModel.dismissConflict(conflict.id) })
+                }
+
                 if (state.isArbiterChecking) {
-                    item {
+                    item(key = "arbiter_checking") {
                         ArbiterCheckingBanner()
                     }
                 }
 
-                if (state.task?.hasPlan == true) {
-                    item { PlanReadyHint() }
+                state.arbiterUnavailable?.let { unavailable ->
+                    item(key = unavailable.id) {
+                        ArbiterUnavailableBanner(
+                            unavailable = unavailable,
+                            onRetry     = viewModel::retryArbiter,
+                            onDismiss   = viewModel::dismissArbiterUnavailable,
+                            // The banner is sticky: without this the retry could be tapped in
+                            // the middle of a later chat turn.
+                            retryEnabled = !state.isLoading && !state.isArbiterChecking &&
+                                           !state.isSettling && state.streamingText.isEmpty()
+                        )
+                    }
+                }
+
+                // Not while the Arbiter is deciding, and not while its rejection stands —
+                // "✅ План готов" directly under "❌ Арбитр: ..." would send the user back for
+                // another paid approval of the same unchanged plan.
+                if (state.task?.hasPlan == true && !state.isArbiterChecking &&
+                    !state.planRejected && state.arbiterUnavailable == null
+                ) {
+                    item(key = "plan_ready") { PlanReadyHint() }
                 }
             }
 
@@ -343,8 +375,9 @@ fun TransitionScreen(
                 onTextChange = viewModel::onInputChanged,
                 onSend       = viewModel::sendMessage,
                 onStop       = viewModel::stopGeneration,
-                enabled      = !state.isLoading,
-                isGenerating = state.isLoading || state.streamingText.isNotEmpty() || state.isArbiterChecking,
+                enabled      = !state.isLoading && !state.isArbiterChecking && !state.isSettling,
+                isGenerating = state.isLoading || state.streamingText.isNotEmpty() ||
+                               state.isArbiterChecking || state.isSettling,
                 placeholder  = if (state.task == null) "Опишите задачу..." else "Введите сообщение..."
             )
         }
@@ -429,7 +462,11 @@ private fun CompactStatePanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "Шаг ${task.step}/${task.total}: ${task.current}",
+                    // On a rework pass every step is already done and `current` is empty, so the
+                    // step counter would read "Шаг 5/5: " next to a full progress bar while the
+                    // work is being redone.
+                    if (task.reworkNote.isNotBlank()) "Доработка по замечаниям валидации"
+                    else "Шаг ${task.step}/${task.total}: ${task.current}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium,
@@ -440,10 +477,14 @@ private fun CompactStatePanel(
                     CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
                 }
             }
-            LinearProgressIndicator(
-                progress = { task.step.toFloat() / task.total },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (task.reworkNote.isNotBlank()) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(
+                    progress = { task.step.toFloat() / task.total },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         } else if (isExtracting) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
@@ -514,6 +555,52 @@ private fun ArbiterCheckingBanner() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer
         )
+    }
+}
+
+// ── Arbiter unavailable banner ────────────────────────────────────────
+//
+// A transport failure is not a plan-quality rejection: the plan is untouched and the
+// user gets a retry instead of being told to "уточнить детали" for a plan nobody read.
+
+@Composable
+private fun ArbiterUnavailableBanner(
+    unavailable: ArbiterUnavailable,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    retryEnabled: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "⚠️ Арбитр недоступен",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                text  = "${unavailable.cause}. План сохранён — можно повторить проверку.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+            )
+        }
+        TextButton(
+            onClick = onRetry,
+            enabled = retryEnabled,
+            colors  = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)
+        ) { Text("Повторить") }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Outlined.Close, contentDescription = "Закрыть",
+                tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
+        }
     }
 }
 

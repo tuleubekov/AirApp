@@ -18,15 +18,18 @@ interface TaskDao {
 
     /**
      * Day 15: hasPlan is now part of the persisted update — the field survives app restart.
+     * The rework fields are persisted too, so the rework budget cannot be reset by a restart.
      */
     @Query("""
         UPDATE tr_tasks SET state = :state, step = :step, total = :total,
-        planJson = :planJson, doneJson = :doneJson, current = :current, hasPlan = :hasPlan
+        planJson = :planJson, doneJson = :doneJson, current = :current, hasPlan = :hasPlan,
+        reworkNote = :reworkNote, reworkCount = :reworkCount
         WHERE id = :id
     """)
     suspend fun updateProgress(
         id: String, state: String, step: Int, total: Int,
-        planJson: String, doneJson: String, current: String, hasPlan: Boolean
+        planJson: String, doneJson: String, current: String, hasPlan: Boolean,
+        reworkNote: String, reworkCount: Int
     )
 }
 

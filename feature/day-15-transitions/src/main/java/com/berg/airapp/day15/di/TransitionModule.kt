@@ -2,6 +2,8 @@ package com.berg.airapp.day15.di
 
 import androidx.room.Room
 import com.berg.airapp.day15.api.TransitionApi
+import com.berg.airapp.day15.db.MIGRATION_1_2
+import com.berg.airapp.day15.db.MIGRATION_2_3
 import com.berg.airapp.day15.db.TransitionDatabase
 import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.presentation.TransitionViewModel
@@ -18,6 +20,7 @@ fun transitionModule(apiKey: String) = module {
             TransitionDatabase::class.java,
             "day15_transitions.db"
         )
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration(true)
             .build()
     }

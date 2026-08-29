@@ -28,13 +28,19 @@ import com.berg.airapp.day15.domain.LogExporter
 import com.berg.airapp.day15.domain.TransitionGuard
 import com.berg.airapp.day15.domain.TransitionResult
 import com.berg.airapp.day15.memory.InvariantExtractor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.util.UUID
 
 class TransitionViewModel(
     private val api: TransitionApi,
@@ -46,11 +52,39 @@ class TransitionViewModel(
     private val invariantDao: InvariantDao
 ) : BaseViewModel<TransitionUiState>(TransitionUiState()) {
 
-    /** Tracks the active streaming coroutine so it can be cancelled via stopGeneration(). */
-    private var streamingJob: kotlinx.coroutines.Job? = null
+    /**
+     * Scope for everything the agent drives on its own: streams, the Arbiter, follow-up turns
+     * and memory extraction.
+     *
+     * A follow-up turn is started from the *completion* of the turn before it, so no single Job
+     * ever covers a run — a handle on "the current stream" is null or already finished exactly
+     * when the next piece of work is being launched. Cancelling this scope's children is what
+     * makes Stop and Reset stop the whole pipeline instead of one stream that happens to be in
+     * flight. The supervisor keeps a failed child from tearing down the rest, and the parent
+     * link means viewModelScope's cancellation still propagates here.
+     */
+    private val agentScope = CoroutineScope(
+        viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext.job)
+    )
+
+    /** Guards against a cancelled Arbiter call clearing the flag of the one that replaced it. */
+    private var arbiterGeneration = 0
 
     companion object {
         private const val WINDOW_SIZE = 10
+
+        /** Arbiter verdict is one line; 256 tokens leaves room for a short preamble. */
+        private const val ARBITER_MAX_TOKENS = 256
+
+        /**
+         * The Arbiter needs at least one message — the Claude API rejects an empty list —
+         * but must never see the conversation. This constant is that message, and the fact
+         * that it is a constant is the isolation guarantee.
+         */
+        private val ARBITER_STUB = listOf(MessageDto(role = "user", content = "Оцени."))
+
+        /** How many VALIDATION → EXECUTION rounds are allowed before the loop is stopped. */
+        private const val MAX_REWORKS = 2
 
         private fun maxTokensFor(state: TaskState) = when (state) {
             TaskState.PLANNING   -> 4096
@@ -76,7 +110,40 @@ class TransitionViewModel(
             RegexOption.IGNORE_CASE
         )
 
+        /**
+         * Every control tag is documented by example inside the system prompts, so a model that
+         * echoes its own instructions would drive the state machine — a restated `[INV: ...]`
+         * example silently installs four permanent invariants, a restated `[PLAN: ...]` fabricates
+         * a plan. The examples now live inside fenced blocks, and fenced blocks are removed before
+         * any tag is parsed, so echoing them is inert.
+         *
+         * Not a complete defence — an unfenced paraphrase still parses. The real fix is to carry
+         * control signals in a structured field instead of prose (see REFACTOR.md, этап 8).
+         *
+         * Line-anchored on both ends: an inline ``` inside prose would otherwise shift every
+         * subsequent pairing and delete the region between a real closing fence and the next
+         * opening one — which is exactly where the prompts ask for the tag.
+         */
+        private val CODE_FENCE = Regex(
+            """^[ \t]*```[^\n]*\n[\s\S]*?^[ \t]*```[ \t]*$""",
+            RegexOption.MULTILINE
+        )
+
         // ── System prompts ────────────────────────────────────────────
+
+        /**
+         * Appended to every prompt that documents a tag by example.
+         *
+         * Fenced examples are stripped before parsing ([CODE_FENCE]), so this rule is what keeps
+         * the model from emitting the *real* tag inside a fence and having it ignored.
+         */
+        private const val TAG_RULES = """
+
+## Правило служебных тегов:
+Образцы тегов приводятся внутри блоков ``` — это ОБРАЗЦЫ ФОРМАТА, они не считаются командой.
+Настоящий тег пиши ОБЫЧНОЙ строкой, БЕЗ блока кода, и только когда он действительно нужен.
+Никогда не пересказывай и не цитируй образцы тегов в ответе пользователю.
+"""
 
         private fun formatInvariants(invariants: List<Invariant>): String {
             if (invariants.isEmpty()) return ""
@@ -108,6 +175,7 @@ class TransitionViewModel(
             }
             append("\n## Запрос пользователя: \"$task\"\n")
             append(formatInvariants(invariants))
+            append(TAG_RULES)
             append("""
 
 Действия:
@@ -118,30 +186,40 @@ class TransitionViewModel(
    — До получения ответов на ключевые вопросы план составить НЕЛЬЗЯ.
 2. В процессе общения ВЫЯВЛЯЙ ключевые ограничения и требования:
    — выбранный стек, архитектура, бизнес-правила, запреты
-   — оформляй каждое ограничение тегом [INV: ...] СРАЗУ при обнаружении
+   — оформляй каждое ограничение тегом инварианта СРАЗУ при обнаружении
 3. Когда все ключевые вопросы прояснены — предложи план: 3-7 пронумерованных шагов.
-4. После финального плана добавь одну строку: [PLAN: шаг 1|шаг 2|шаг 3]
+4. После финального плана добавь тег плана ОТДЕЛЬНОЙ строкой, по образцу:
+```
+[PLAN: первый шаг|второй шаг|третий шаг]
+```
    Скажи пользователю, что он может уточнять план или написать "продолжаем" для отправки на проверку.
 
 ## Когда пользователь подтверждает план:
 — Напиши ТОЛЬКО одну короткую фразу (например: "Отлично, план отправлен на проверку!")
-— Добавь тег: [PLAN_SUBMITTED]
+— Добавь тег подтверждения, по образцу:
+```
+[PLAN_SUBMITTED]
+```
 — Больше ничего не добавляй. Ты не знаешь и не управляешь тем, что происходит дальше.
 — ЗАПРЕЩЕНО писать код, реализацию или выполнять шаги.
-— ЗАПРЕЩЕНО добавлять любые теги кроме [PLAN_SUBMITTED] и [INV: ...].
+— ЗАПРЕЩЕНО добавлять любые теги кроме тега подтверждения и тегов инвариантов.
 
 ## Формат тега инварианта:
+```
 [INV: key | описание ограничения | FORBIDDEN=слово1,слово2 | REQUIRED=слово1,слово2]
+```
 — key: короткий идентификатор без пробелов (например: no_rxjava, kotlin_only, mvvm_arch)
 — FORBIDDEN и REQUIRED — необязательны, добавляй только при явных ключевых словах
-— Примеры:
-  [INV: no_rxjava | Не использовать RxJava | FORBIDDEN=RxJava,ReactiveX]
-  [INV: kotlin_only | Только Kotlin | REQUIRED=Kotlin]
-  [INV: mvvm_arch | Архитектура MVVM | REQUIRED=ViewModel,LiveData,StateFlow]
-  [INV: no_network | Без сетевых запросов | FORBIDDEN=Retrofit,OkHttp,Ktor]
+— Образцы:
+```
+[INV: no_rxjava | Не использовать RxJava | FORBIDDEN=RxJava,ReactiveX]
+[INV: kotlin_only | Только Kotlin | REQUIRED=Kotlin]
+[INV: mvvm_arch | Архитектура MVVM | REQUIRED=ViewModel,LiveData,StateFlow]
+[INV: no_network | Без сетевых запросов | FORBIDDEN=Retrofit,OkHttp,Ktor]
+```
 
 ## Правило отображения инвариантов:
-Теги [INV: ...] — служебные, пользователь их не видит. НЕ перечисляй инварианты списком в тексте.
+Теги инвариантов — служебные, пользователь их не видит. НЕ перечисляй инварианты списком в тексте.
 Просто добавь теги в любое место ответа и напиши одну фразу, например: "Зафиксировал ограничения."
 Пользователь видит инварианты в отдельном разделе приложения.
 
@@ -154,7 +232,8 @@ class TransitionViewModel(
             step: Int, total: Int, current: String,
             plan: List<String>, done: List<String>,
             working: Map<String, String>,
-            invariants: List<Invariant>
+            invariants: List<Invariant>,
+            reworkNote: String
         ) = buildString {
             append("Ты — агент ВЫПОЛНЕНИЯ. Выполняй шаги плана строго соблюдая инварианты.\n")
             if (profile.isNotEmpty()) {
@@ -162,7 +241,9 @@ class TransitionViewModel(
                 profile.forEach { (k, v) -> append("• $k: $v\n") }
             }
             append("\n## Задача: \"$task\"")
-            append("\n## Текущий шаг $step/$total: $current\n")
+            // During a rework every step is already done and `current` is empty, so the step
+            // header would read "Текущий шаг 5/5: " with nothing after the colon.
+            if (reworkNote.isBlank()) append("\n## Текущий шаг $step/$total: $current\n")
             append("\n### Весь план:\n")
             plan.forEachIndexed { i, s -> append("${i + 1}. $s\n") }
             if (done.isNotEmpty()) {
@@ -174,13 +255,29 @@ class TransitionViewModel(
                 working.forEach { (k, v) -> append("• $k: $v\n") }
             }
             append(formatInvariants(invariants))
-            append("""
+            append(TAG_RULES)
+            if (reworkNote.isNotBlank()) {
+                // Rework pass: the executor now receives the critique that used to be dropped
+                // on the floor, and is explicitly told not to restart the plan.
+                append("\n## ⚠️ ДОРАБОТКА — замечания валидации:\n")
+                append(reworkNote)
+                append("\n\nИсправь ТОЛЬКО перечисленное. Все $total шагов уже выполнены — не начинай план заново.\n")
+                append("НЕ добавляй тег завершения шага.\n")
+                append("Когда доработка закончена — добавь ОТДЕЛЬНОЙ строкой, по образцу:\n")
+                append("```\n[NEXT: VALIDATION]\n```\n")
+                append("\nТы НЕ проверяешь работу. Только исправляешь замечания.")
+            } else {
+                append("""
 
 Выполни шаг "$current".
-По завершении добавь [STEP DONE] в конец ответа.
-Когда ВСЕ $total шагов выполнены — добавь [NEXT: VALIDATION].
+По завершении добавь тег завершения шага ОТДЕЛЬНОЙ строкой, по образцу:
+```
+[STEP DONE]
+```
+Переход к следующему шагу и к проверке выполняет приложение — не запрашивай его сам.
 
 Ты НЕ проверяешь работу. Только выполняешь шаги.""")
+            }
         }
 
         private fun systemValidation(
@@ -197,19 +294,28 @@ class TransitionViewModel(
             if (done.isEmpty()) append("(ничего)\n")
             else done.forEach { append("✅ $it\n") }
             append(formatInvariants(invariants))
+            append(TAG_RULES)
             append("""
 
 СТРОГИЕ ПРАВИЛА:
 — Ты ТОЛЬКО рецензент. НЕ пиши код. НЕ исправляй ошибки.
 — Проверь каждый пункт плана и каждый инвариант.
 — Дай краткий вывод (не более 300 слов суммарно).
-— Если нашёл проблемы → в конце добавь: [NEXT: EXECUTION reason=что конкретно исправить]
+— Если нашёл проблемы → в конце добавь ОТДЕЛЬНОЙ строкой тег возврата, по образцу:
+```
+[NEXT: EXECUTION reason=что конкретно исправить]
+```
+  В reason опиши замечания ПОЛНОСТЬЮ и конкретно — исполнитель увидит только этот текст,
+  переписку с тобой он не получает.
 — Если всё в порядке → напиши вывод и жди подтверждения от пользователя.
   НЕ добавляй никаких тегов перехода — пользователь сам решит, когда двигаться дальше.
 
 ## Когда пользователь подтверждает завершение:
 — Напиши ТОЛЬКО одну короткую фразу (например: "Отлично, всё проверено!")
-— Добавь тег: [VALIDATION_SUBMITTED]
+— Добавь тег завершения ОТДЕЛЬНОЙ строкой, по образцу:
+```
+[VALIDATION_SUBMITTED]
+```
 — Больше ничего не добавляй.""")
         }
 
@@ -268,7 +374,7 @@ class TransitionViewModel(
     // ── Init ──────────────────────────────────────────────────────────
 
     init {
-        viewModelScope.launch { loadFromDb() }
+        safeLaunch { loadFromDb() }
     }
 
     private suspend fun loadFromDb() {
@@ -278,13 +384,18 @@ class TransitionViewModel(
         val working    = workingFactDao.loadByTask(entity.id).associate { it.key to it.value }
         val invariants = invariantDao.loadByTask(entity.id).map { it.toInvariant() }
         val task       = entity.toTaskData()
+        // planRejected is not a column — derive it, so a restart does not resurrect the
+        // "План готов" hint underneath a rejection that is still the last word in the chat.
+        val rejected = messages.lastOrNull { it.type == MessageType.ARBITER_VERDICT }
+            ?.content?.startsWith("❌") == true
         updateState {
             it.copy(
                 task          = task,
                 messages      = messages,
                 profileFields = profile,
                 workingFacts  = working,
-                invariants    = invariants
+                invariants    = invariants,
+                planRejected  = rejected
             )
         }
     }
@@ -295,18 +406,38 @@ class TransitionViewModel(
 
     fun sendMessage() {
         val text = uiState.value.inputText.trim()
-        if (text.isBlank() || uiState.value.isLoading) return
-        updateState { it.copy(inputText = "") }
+        val s    = uiState.value
+        // Mirrors `isGenerating` in the UI: never start a turn while one is in flight, including
+        // the window where a finished turn is still deciding its follow-up. Sending during
+        // arbitration would also race a transition the user cannot see.
+        if (text.isBlank() || s.isLoading || s.isArbiterChecking || s.isSettling ||
+            s.streamingText.isNotEmpty()
+        ) return
+        // A stale "Арбитр недоступен" banner must not stay armed once the conversation moved on.
+        updateState { it.copy(inputText = "", arbiterUnavailable = null) }
 
-        val state = uiState.value
-        if (state.task == null) {
+        // A new user turn supersedes whatever the agent was doing on its own. Cancelling from
+        // here — outside every agent coroutine — is safe; cancelling from inside streamResponse
+        // would have meant a follow-up turn cancelling the very coroutine that requested it.
+        cancelAgentWork()
+
+        if (s.task == null) {
             startTask(text)
         } else {
-            val phase  = state.task.state.name
+            val phase   = s.task.state.name
             val userMsg = ChatMessage(role = "user", content = text, phase = phase)
-            viewModelScope.launch { messageDao.insert(userMsg.toEntity(state.task.id)) }
-            updateState { it.copy(messages = it.messages + userMsg, isLoading = true, error = null) }
-            sendChatMessage(state.task.id)
+            updateState {
+                it.copy(
+                    messages      = it.messages + userMsg,
+                    isLoading     = true,
+                    streamingText = "",   // drop the bubble of the turn just cancelled
+                    error         = null
+                )
+            }
+            agentLaunch {
+                messageDao.insert(userMsg.toEntity(s.task.id))
+                sendChatMessage(s.task.id)
+            }
         }
     }
 
@@ -314,7 +445,7 @@ class TransitionViewModel(
 
     private fun startTask(title: String) {
         val task = TaskData(title = title, state = TaskState.PLANNING)
-        viewModelScope.launch {
+        agentLaunch {
             taskDao.save(task.toEntity())
             val userMsg = ChatMessage(role = "user", content = title, phase = TaskState.PLANNING.name)
             messageDao.insert(userMsg.toEntity(task.id))
@@ -330,87 +461,184 @@ class TransitionViewModel(
     /**
      * Day 15: Transition logic delegates to [TransitionGuard].
      *
-     * [TransitionGuard.validate] is the single source of truth for "is this allowed?".
+     * [TransitionGuard.validate] is the single source of truth for "is this topology legal?".
      * A rejected transition is never silently dropped — it surfaces as a
      * [RejectedTransitionEvent] banner so the user always sees why progress stopped.
      *
      * Guards applied in order:
      * 1. [TransitionGuard.validate] — canonical state machine topology
-     * 2. hasPlan check — PLANNING → EXECUTION requires [PLAN:] tag to have been parsed
+     * 2. hasPlan          — PLANNING → EXECUTION requires a captured [PLAN:] tag
+     * 3. allStepsDone     — EXECUTION → VALIDATION requires every step reported done
+     * 4. rework budget    — VALIDATION → EXECUTION is capped at [MAX_REWORKS] rounds
+     *
+     * Returns true when the transition was applied. Callers must not announce a transition
+     * before this returns true — the Arbiter used to write "план принят" into the chat and
+     * then get blocked by guard 2 in the same frame.
+     *
+     * [onApplied] runs after the new state is committed and before the phase's auto-trigger,
+     * so an announcement lands in the right place in the conversation.
      */
-    private fun executeTransition(
+    private suspend fun executeTransition(
         taskId: String,
         to: TaskState,
         reason: String = "",
-        parsedPlan: List<String> = emptyList()
-    ) {
-        val task = uiState.value.task ?: return
+        parsedPlan: List<String> = emptyList(),
+        onApplied: (suspend () -> Unit)? = null
+    ): Boolean {
+        val task = uiState.value.task ?: return false
 
         // ── Guard 1: canonical transition map ──────────────────────────
         when (val result = TransitionGuard.validate(task.state, to)) {
             is TransitionResult.Rejected -> {
-                val rejected = RejectedTransitionEvent(
-                    from      = task.state,
-                    attempted = to,
-                    reason    = result.reason
-                )
-                updateState { it.copy(rejectedTransitions = it.rejectedTransitions + rejected) }
-                return
+                rejectTransition(task.state, to, result.reason)
+                return false
             }
             is TransitionResult.Allowed -> { /* proceed */ }
         }
 
         // ── Guard 2: hasPlan for PLANNING → EXECUTION ──────────────────
-        if (task.state == TaskState.PLANNING && to == TaskState.EXECUTION) {
-            val hasPlan = uiState.value.task?.hasPlan == true
-            if (!hasPlan) {
-                val rejected = RejectedTransitionEvent(
-                    from      = task.state,
-                    attempted = to,
-                    reason    = "Переход PLANNING → EXECUTION заблокирован: план ещё не сформирован. " +
-                                "Дождитесь [PLAN: ...] и подтвердите переход."
-                )
-                updateState { it.copy(rejectedTransitions = it.rejectedTransitions + rejected) }
-                return
-            }
+        if (task.state == TaskState.PLANNING && to == TaskState.EXECUTION && !task.hasPlan) {
+            rejectTransition(
+                task.state, to,
+                "Переход PLANNING → EXECUTION заблокирован: план ещё не сформирован. " +
+                "Дождитесь плана и подтвердите переход."
+            )
+            return false
+        }
+
+        // ── Guard 3: EXECUTION → VALIDATION only when the plan is finished ──
+        // Without this a [NEXT: VALIDATION] emitted at step 2 of 5 skipped the rest of the plan.
+        // A rework pass is exempt: it never re-walks the plan, so `done` cannot grow while it is
+        // running and the guard would otherwise be permanently unsatisfiable — an EXECUTION with
+        // no exit at all. Reachable on a task upgraded from a schema version that predates it.
+        if (task.state == TaskState.EXECUTION && to == TaskState.VALIDATION &&
+            task.reworkNote.isBlank() && !task.allStepsDone
+        ) {
+            rejectTransition(
+                task.state, to,
+                "Переход EXECUTION → VALIDATION заблокирован: выполнено ${task.done.size} из ${task.total} шагов."
+            )
+            return false
+        }
+
+        // ── Guard 4: rework budget ─────────────────────────────────────
+        // VALIDATION → EXECUTION → VALIDATION is fully automatic on both sides, so without a
+        // ceiling a disagreeing validator burns API calls forever.
+        if (task.state == TaskState.VALIDATION && to == TaskState.EXECUTION && task.reworkCount >= MAX_REWORKS) {
+            rejectTransition(
+                task.state, to,
+                "Лимит доработок исчерпан ($MAX_REWORKS). Проверьте результат вручную, " +
+                "уточните замечания в чате или сбросьте задачу."
+            )
+            return false
         }
 
         // ── Transition approved ────────────────────────────────────────
         val event   = TransitionEvent(from = task.state, to = to, reason = reason)
-        val newTask = when (to) {
-            TaskState.EXECUTION -> {
+        val newTask = when {
+            // Fresh plan handed to the executor: start at step 1 with a clean slate.
+            task.state == TaskState.PLANNING && to == TaskState.EXECUTION -> {
                 val plan  = parsedPlan.ifEmpty { task.plan }
                 val total = plan.size.coerceAtLeast(1)
                 task.copy(
                     state = to, plan = plan, total = total,
                     step = 1, current = plan.firstOrNull() ?: "",
-                    done = emptyList(), hasPlan = false
+                    done = emptyList(), hasPlan = false,
+                    reworkNote = "", reworkCount = 0
                 )
             }
+            // Rework: keep what was already done and carry the critique into the prompt.
+            // Resetting to step 1 with an empty `done` made the executor redo everything with
+            // strictly less information than the run that had just been rejected.
+            // The note must never be blank — a blank one falls back to the step-walking prompt,
+            // which at this point would ask for step N/N with an empty step name.
+            task.state == TaskState.VALIDATION && to == TaskState.EXECUTION ->
+                task.copy(
+                    state       = to,
+                    reworkNote  = reason.ifBlank {
+                        "Валидация вернула работу на доработку без конкретных замечаний. " +
+                        "Перепроверь соответствие плану и инвариантам и исправь найденное."
+                    },
+                    reworkCount = task.reworkCount + 1
+                )
+
+            // Rollback to planning: the executor declared the plan unworkable, so it stops being
+            // the current plan. hasPlan stays false until a fresh [PLAN:] arrives — otherwise the
+            // identical rejected plan could be resubmitted and re-approved unchanged.
+            // (Contrast an Arbiter rejection, which leaves hasPlan alone: the plan there is still
+            // the one on the table, the user just has to refine it.)
+            task.state == TaskState.EXECUTION && to == TaskState.PLANNING ->
+                task.copy(state = to, hasPlan = false, reworkNote = "")
+
+            // Leaving EXECUTION for review: the critique has been acted on, drop it.
+            task.state == TaskState.EXECUTION && to == TaskState.VALIDATION ->
+                task.copy(state = to, reworkNote = "")
+
             else -> task.copy(state = to)
         }
 
-        viewModelScope.launch {
-            taskDao.updateProgress(
-                id      = newTask.id,
-                state   = newTask.state.name,
-                step    = newTask.step,
-                total   = newTask.total,
-                planJson  = encodeList(newTask.plan),
-                doneJson  = encodeList(newTask.done),
-                current = newTask.current,
-                hasPlan = newTask.hasPlan
+        // Commit observable state before persisting: persistTask is a suspending Room write and
+        // therefore a cancellation point, and a cancel landing on its resume would otherwise
+        // leave the row transitioned while the ViewModel still showed the old phase.
+        updateState { current ->
+            current.copy(
+                task             = newTask,
+                transitionEvents = current.transitionEvents + event,
+                planRejected     = false
             )
-            updateState { current ->
-                current.copy(task = newTask, transitionEvents = current.transitionEvents + event)
-            }
-            when (to) {
-                TaskState.EXECUTION  -> sendAutoTrigger(newTask.id, "Начни выполнение шага 1: ${newTask.current}")
-                TaskState.VALIDATION -> sendAutoTrigger(newTask.id, "Проверь выполненные шаги.")
-                TaskState.DONE       -> sendAutoTrigger(newTask.id, "Подведи итог.")
-                else -> {}
-            }
         }
+        persistTask(newTask)
+        onApplied?.invoke()
+
+        when (to) {
+            TaskState.EXECUTION  ->
+                if (newTask.reworkNote.isNotBlank())
+                    sendAutoTrigger(newTask.id, "Доработай результат по замечаниям валидации.")
+                else
+                    sendAutoTrigger(newTask.id, "Начни выполнение шага 1: ${newTask.current}")
+            TaskState.VALIDATION -> sendAutoTrigger(newTask.id, "Проверь выполненные шаги.")
+            TaskState.DONE       -> sendAutoTrigger(newTask.id, "Подведи итог.")
+            else -> {}
+        }
+        return true
+    }
+
+    /** Every refusal becomes a visible banner — a rejected transition is never a silent no-op. */
+    private fun rejectTransition(from: TaskState, attempted: TaskState, reason: String) {
+        updateState {
+            it.copy(
+                rejectedTransitions = it.rejectedTransitions +
+                    RejectedTransitionEvent(from = from, attempted = attempted, reason = reason)
+            )
+        }
+    }
+
+    /** Single implementation of "persist the whole task" — was open-coded at four call sites. */
+    private suspend fun persistTask(task: TaskData) {
+        taskDao.updateProgress(
+            id           = task.id,
+            state        = task.state.name,
+            step         = task.step,
+            total        = task.total,
+            planJson     = encodeList(task.plan),
+            doneJson     = encodeList(task.done),
+            current      = task.current,
+            hasPlan      = task.hasPlan,
+            reworkNote   = task.reworkNote,
+            reworkCount  = task.reworkCount
+        )
+    }
+
+    /** Appends an app-authored message (Arbiter verdict, invariant retry) to chat and DB. */
+    private suspend fun appendSystemMessage(
+        taskId: String,
+        content: String,
+        phase: TaskState,
+        type: MessageType
+    ) {
+        val msg = ChatMessage(role = "user", content = content, phase = phase.name, type = type)
+        messageDao.insert(msg.toEntity(taskId))
+        updateState { it.copy(messages = it.messages + msg) }
     }
 
     fun dismissTransitionEvent(id: String) {
@@ -427,7 +655,7 @@ class TransitionViewModel(
 
     fun removeInvariant(key: String) {
         val taskId = uiState.value.task?.id ?: return
-        viewModelScope.launch {
+        safeLaunch {
             invariantDao.delete(taskId, key)
             updateState { it.copy(invariants = it.invariants.filter { inv -> inv.key != key }) }
         }
@@ -435,39 +663,88 @@ class TransitionViewModel(
 
     // ── Chat ──────────────────────────────────────────────────────────
 
-    private fun sendChatMessage(taskId: String, isRetry: Boolean = false) {
-        viewModelScope.launch {
-            val task    = uiState.value.task ?: return@launch
-            val system  = buildSystem(task)
-            val context = buildContextMessages(task)
-            val phase   = task.state.name
-            streamResponse(
-                taskId    = taskId,
-                phase     = phase,
-                system    = system,
-                messages  = context,
-                maxTokens = maxTokensFor(task.state)
-            ) { rawText, callLog ->
-                handleTags(taskId, rawText)
-                updateMemory(taskId)
-                enforceInvariants(taskId, rawText, isRetry, phase, callLog)
-            }
+    private fun sendChatMessage(taskId: String, isRetry: Boolean = false, autoTriggered: Boolean = false) {
+        val task    = uiState.value.task ?: return
+        val system  = buildSystem(task)
+        val context = buildContextMessages(task)
+        val phase   = task.state.name
+        streamResponse(
+            taskId    = taskId,
+            phase     = phase,
+            system    = system,
+            messages  = context,
+            maxTokens = maxTokensFor(task.state)
+        ) { rawText, callLog ->
+            onResponseComplete(taskId, rawText, phase, isRetry, callLog, autoTriggered)
         }
     }
 
-    private fun enforceInvariants(
+    /**
+     * Decides the single follow-up action for a completed response.
+     *
+     * This used to run [handleTags] and [enforceInvariants] unconditionally, and both could
+     * launch a stream. Because [streamResponse] cancels whatever is in flight, the second one
+     * killed the first — after its user-visible message was already persisted. In EXECUTION that
+     * meant a step was marked done in the plan while no work for it was ever produced.
+     *
+     * Order matters: invariant capture is data, never orchestration, so it always runs; then a
+     * violation retry takes priority over advancing, because a response that broke a constraint
+     * must not count as a completed step.
+     */
+    private suspend fun onResponseComplete(
+        taskId: String,
+        rawText: String,
+        phase: String,
+        isRetry: Boolean,
+        callLog: LlmCallLog?,
+        autoTriggered: Boolean
+    ) {
+        // Data capture runs unconditionally — invariants and the plan are facts the response
+        // carries, not orchestration. Gating them behind the retry decision meant a planning
+        // answer that both stated the plan and tripped a keyword check lost the plan entirely.
+        if (phase == TaskState.PLANNING.name) {
+            parseAndSaveInvariants(taskId, rawText, phase)
+            capturePlan(taskId, rawText)
+        }
+
+        val retryScheduled = enforceInvariants(taskId, rawText, isRetry, phase, callLog, autoTriggered)
+        if (!retryScheduled) handleTags(taskId, rawText)
+
+        // Extract from the phase this response belonged to. handleTags may have just changed
+        // the phase, and the new one has no messages yet — reading the current state here fed
+        // the extractor an empty transcript on every transition boundary.
+        // Auto-triggered turns are skipped: they are the bulk of an N-step plan and each
+        // extraction costs two extra LLM calls.
+        if (!autoTriggered) updateMemory(taskId, phase)
+    }
+
+    /** [PLAN:] → store the plan and arm the guard. Wait for confirmation ([PLAN_SUBMITTED]). */
+    private suspend fun capturePlan(taskId: String, rawText: String) {
+        val task = uiState.value.task ?: return
+        if (task.id != taskId || task.state != TaskState.PLANNING) return
+        val plan = parsePlan(stripCodeFences(rawText))
+        if (plan.isEmpty()) return
+        val updated = task.copy(plan = plan, total = plan.size, hasPlan = true)
+        // A fresh plan supersedes any previous Arbiter rejection.
+        updateState { it.copy(task = updated, planRejected = false) }
+        persistTask(updated)
+    }
+
+    /** Returns true when a retry stream was scheduled — the caller must not also advance. */
+    private suspend fun enforceInvariants(
         taskId: String,
         rawText: String,
         alreadyRetried: Boolean,
-        phase: String = "EXECUTION",
-        callLog: LlmCallLog? = null
-    ) {
+        phase: String,
+        callLog: LlmCallLog?,
+        autoTriggered: Boolean
+    ): Boolean {
         // Prose phases: VALIDATION and DONE write reviews/summaries — keyword matching
         // on that text causes false positives. The LLM still sees invariants in system prompt.
-        if (phase == TaskState.VALIDATION.name || phase == TaskState.DONE.name) return
+        if (phase == TaskState.VALIDATION.name || phase == TaskState.DONE.name) return false
 
         val invariants = uiState.value.invariants
-        if (invariants.isEmpty()) return
+        if (invariants.isEmpty()) return false
 
         val textToCheck  = stripTags(rawText)
         val violations   = InvariantChecker.validate(textToCheck, invariants, phase)
@@ -484,24 +761,29 @@ class TransitionViewModel(
             }
         }
 
-        if (violations.isEmpty()) return
+        if (violations.isEmpty()) return false
 
-        if (!alreadyRetried) {
-            val retryMsg = ChatMessage(
-                role    = "user",
-                content = buildRetryPrompt(violations),
-                phase   = uiState.value.task?.state?.name ?: "",
-                type    = MessageType.INVARIANT_VIOLATION
-            )
-            viewModelScope.launch {
-                messageDao.insert(retryMsg.toEntity(taskId))
-                updateState { it.copy(messages = it.messages + retryMsg) }
-                sendChatMessage(taskId, isRetry = true)
-            }
-        } else {
+        if (alreadyRetried) {
             val conflict = InvariantConflict(violations = violations, isFinal = true)
             updateState { it.copy(conflictBanners = it.conflictBanners + conflict) }
+            return false
         }
+
+        val retryMsg = ChatMessage(
+            role    = "user",
+            content = buildRetryPrompt(violations),
+            phase   = uiState.value.task?.state?.name ?: "",
+            type    = MessageType.INVARIANT_VIOLATION
+        )
+        messageDao.insert(retryMsg.toEntity(taskId))
+        // isLoading must be raised here the way every other turn-starting path does it —
+        // otherwise the UI looks idle for the whole retry round-trip, the composer re-opens,
+        // and a user message sent in that window supersedes the retry.
+        updateState { it.copy(messages = it.messages + retryMsg, isLoading = true) }
+        // The retry inherits the origin of the turn it replaces, so a rework turn that had to be
+        // rewritten still closes the rework in code.
+        agentLaunch { sendChatMessage(taskId, isRetry = true, autoTriggered = autoTriggered) }
+        return true
     }
 
     private fun buildRetryPrompt(violations: List<InvariantViolation>): String = buildString {
@@ -513,9 +795,10 @@ class TransitionViewModel(
     }
 
     private fun sendAutoTrigger(taskId: String, trigger: String) {
-        viewModelScope.launch {
+        agentLaunch {
             updateState { it.copy(isLoading = true) }
-            val task  = uiState.value.task ?: return@launch
+            val task = uiState.value.task ?: return@agentLaunch
+            if (task.id != taskId) return@agentLaunch
             val phase = task.state.name
             val triggerMsg = ChatMessage(role = "user", content = trigger, phase = phase, type = MessageType.AUTO_TRIGGER)
             messageDao.insert(triggerMsg.toEntity(taskId))
@@ -528,8 +811,7 @@ class TransitionViewModel(
                 messages  = context,
                 maxTokens = maxTokensFor(task.state)
             ) { rawText, callLog ->
-                handleTags(taskId, rawText)
-                enforceInvariants(taskId, rawText, false, phase, callLog)
+                onResponseComplete(taskId, rawText, phase, isRetry = false, callLog = callLog, autoTriggered = true)
             }
         }
     }
@@ -542,163 +824,256 @@ class TransitionViewModel(
      * The Arbiter receives only the task, plan, and invariants — no conversation history.
      * This makes it immune to user pressure: "just do it" never reaches the Arbiter.
      *
-     * If [VERDICT: OK] → transition proceeds.
-     * If [VERDICT: REJECTED | reason] → [RejectedTransitionEvent] shown to user, stay in PLANNING.
+     * Three outcomes, deliberately distinct:
+     * - approved  → the transition is applied, and only then announced in chat
+     * - rejected  → reason written to chat, stay in PLANNING, plan and hasPlan untouched
+     * - unavailable (transport failure or unparseable verdict) → retry banner, nothing persisted
+     *
+     * Collapsing the third into the second is what made a dropped connection read as a
+     * plan-quality judgement and destroy the plan-ready state.
      */
     private fun callArbiterAndTransition(taskId: String) {
-        val task       = uiState.value.task ?: return
-        val invariants = uiState.value.invariants
+        val generation = ++arbiterGeneration
+        agentLaunch {
+            val task       = uiState.value.task ?: return@agentLaunch
+            val invariants = uiState.value.invariants
+            updateState { it.copy(isArbiterChecking = true, arbiterUnavailable = null) }
+            try {
+                val system = systemArbiter(task.title, task.plan, invariants)
 
-        updateState { it.copy(isArbiterChecking = true) }
-
-        viewModelScope.launch {
-            val system = systemArbiter(task.title, task.plan, invariants)
-            val stub   = listOf(MessageDto(role = "user", content = "Оцени."))
-
-            // Log the Arbiter call — visible in the exported log file
-            val callIndex = uiState.value.callLogs.size + 1
-            val callLog = LlmCallLog(
-                index        = callIndex,
-                phase        = "ARBITER",
-                maxTokens    = 256,
-                systemPrompt = system,
-                messages     = stub
-            )
-
-            val raw = callSilent(system, maxTokens = 256)
-
-            updateState { it.copy(
-                isArbiterChecking = false,
-                callLogs = it.callLogs + callLog.copy(rawResponse = raw)
-            )}
-
-            val match   = VERDICT_TAG.find(raw)
-            val verdict = match?.groupValues?.getOrNull(1)?.uppercase()
-            val reason  = match?.groupValues?.getOrNull(2)?.trim().orEmpty()
-
-            if (verdict == "OK") {
-                // Arbiter approved — write to chat, then transition
-                val msg = ChatMessage(
-                    role    = "user",
-                    content = "✅ Арбитр: план принят. Передаю на выполнение.",
-                    phase   = TaskState.PLANNING.name,
-                    type    = MessageType.ARBITER_VERDICT
+                // Log the Arbiter call — visible in the exported log file
+                val callLog = LlmCallLog(
+                    index        = uiState.value.callLogs.size + 1,
+                    phase        = "ARBITER",
+                    maxTokens    = ARBITER_MAX_TOKENS,
+                    systemPrompt = system,
+                    messages     = ARBITER_STUB
                 )
-                messageDao.insert(msg.toEntity(taskId))
-                updateState { it.copy(messages = it.messages + msg) }
-                executeTransition(taskId, TaskState.EXECUTION, parsedPlan = task.plan)
-            } else {
-                // Arbiter rejected — write reason to chat, stay in PLANNING.
-                // Reset hasPlan so the "plan ready" hint disappears.
-                // User must refine the plan with the planner (new [PLAN:] tag) before retrying.
-                val description = reason.ifBlank { "Не удалось получить ответ от арбитра. Уточните детали и попробуйте снова." }
-                val msg = ChatMessage(
-                    role    = "user",
-                    content = "❌ Арбитр: $description",
-                    phase   = TaskState.PLANNING.name,
-                    type    = MessageType.ARBITER_VERDICT
+
+                val result  = callSilent(system, ARBITER_MAX_TOKENS)
+                val raw     = result.getOrDefault("")
+                val verdict = result.fold(
+                    onSuccess = ::parseVerdict,
+                    onFailure = { ArbiterVerdict.Unavailable(it.errorMessage()) }
                 )
-                messageDao.insert(msg.toEntity(taskId))
-                val rejectedTask = task.copy(hasPlan = false)
-                taskDao.updateProgress(
-                    id       = rejectedTask.id,
-                    state    = rejectedTask.state.name,
-                    step     = rejectedTask.step,
-                    total    = rejectedTask.total,
-                    planJson = encodeList(rejectedTask.plan),
-                    doneJson = encodeList(rejectedTask.done),
-                    current  = rejectedTask.current,
-                    hasPlan  = false
-                )
-                updateState { it.copy(messages = it.messages + msg, task = rejectedTask) }
+
+                updateState {
+                    it.copy(callLogs = it.callLogs + callLog.copy(
+                        rawResponse = raw,
+                        error       = (verdict as? ArbiterVerdict.Unavailable)?.cause.orEmpty()
+                    ))
+                }
+
+                // Re-read: the plan may have been refined while the Arbiter was thinking, and
+                // the task may have been reset. Never write back the pre-call snapshot.
+                val fresh = uiState.value.task
+                if (fresh == null || fresh.id != taskId || fresh.state != TaskState.PLANNING) return@agentLaunch
+
+                when (verdict) {
+                    is ArbiterVerdict.Approved ->
+                        // Announce only from inside a transition that actually applied.
+                        executeTransition(taskId, TaskState.EXECUTION, parsedPlan = fresh.plan) {
+                            appendSystemMessage(
+                                taskId,
+                                "✅ Арбитр: план принят. Передаю на выполнение.",
+                                TaskState.PLANNING,
+                                MessageType.ARBITER_VERDICT
+                            )
+                        }
+
+                    is ArbiterVerdict.Rejected -> {
+                        // hasPlan is deliberately NOT cleared: the plan still exists, the user
+                        // refines it and resubmits. Clearing it made the next submission produce
+                        // "план принят" and "план ещё не сформирован" in the same frame, forever.
+                        val description = verdict.reason.ifBlank { "План не готов к выполнению — уточните детали." }
+                        appendSystemMessage(
+                            taskId, "❌ Арбитр: $description",
+                            TaskState.PLANNING, MessageType.ARBITER_VERDICT
+                        )
+                        updateState { it.copy(planRejected = true) }
+                    }
+
+                    is ArbiterVerdict.Unavailable ->
+                        // Fail closed — an unreviewed plan must not reach EXECUTION — but say so
+                        // distinctly and leave the plan intact so the user can just retry.
+                        updateState { it.copy(arbiterUnavailable = ArbiterUnavailable(cause = verdict.cause)) }
+                }
+            } finally {
+                // A cancelled call unwinds later than the call that replaced it starts, so only
+                // the newest generation is allowed to clear the flag.
+                if (generation == arbiterGeneration) {
+                    updateState { it.copy(isArbiterChecking = false) }
+                }
             }
         }
     }
 
-    /** Silent LLM call — no UI messages, no streaming display. Used by the Arbiter.
-     *  A single stub user message is required because the Claude API
-     *  does not accept an empty messages list. */
-    private suspend fun callSilent(system: String, maxTokens: Int = 256): String {
-        var accumulated = ""
-        val stub = listOf(MessageDto(role = "user", content = "Оцени."))
-        api.stream(system, stub, maxTokens)
-            .onEach { chunk -> if (chunk is StreamChunk.Text) accumulated += chunk.value }
-            .catch { /* silent — arbiter errors surface as REJECTED with fallback reason */ }
-            .collect {}
-        return accumulated
+    /** Retries a plan approval that failed for transport reasons. */
+    fun retryArbiter() {
+        val s = uiState.value
+        // Same gate as sendMessage: the banner is sticky and stays on screen while the user keeps
+        // chatting, so without this a tap could run the Arbiter alongside a live planning turn and
+        // transition the task out from under it.
+        if (s.isLoading || s.isArbiterChecking || s.isSettling || s.streamingText.isNotEmpty()) return
+        val taskId = s.task?.id ?: return
+        updateState { it.copy(arbiterUnavailable = null) }
+        callArbiterAndTransition(taskId)
+    }
+
+    fun dismissArbiterUnavailable() = updateState { it.copy(arbiterUnavailable = null) }
+
+    /**
+     * Silent LLM call — no UI messages, no streaming display. Used by the Arbiter.
+     *
+     * Returns a [Result] instead of a bare String: a swallowed error used to read back as
+     * an empty response, which parsed as "no verdict" and was reported to the user as a
+     * plan-quality rejection.
+     */
+    private suspend fun callSilent(system: String, maxTokens: Int): Result<String> {
+        val accumulated = StringBuilder()
+        return try {
+            api.stream(system, ARBITER_STUB, maxTokens)
+                .onEach { chunk -> if (chunk is StreamChunk.Text) accumulated.append(chunk.value) }
+                .collect {}
+            Result.success(accumulated.toString())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** An unparseable verdict is [ArbiterVerdict.Unavailable], never a rejection. */
+    private fun parseVerdict(raw: String): ArbiterVerdict {
+        val match = VERDICT_TAG.find(raw)
+            ?: return ArbiterVerdict.Unavailable("арбитр не вернул вердикт в ожидаемом формате")
+        return if (match.groupValues[1].equals("OK", ignoreCase = true)) {
+            ArbiterVerdict.Approved
+        } else {
+            ArbiterVerdict.Rejected(match.groupValues.getOrNull(2)?.trim().orEmpty())
+        }
+    }
+
+    private sealed interface ArbiterVerdict {
+        data object Approved : ArbiterVerdict
+        data class Rejected(val reason: String) : ArbiterVerdict
+        data class Unavailable(val cause: String) : ArbiterVerdict
     }
 
     // ── Tag processing ────────────────────────────────────────────────
 
-    private fun handleTags(taskId: String, rawText: String) {
+    private suspend fun handleTags(taskId: String, rawText: String) {
         val task = uiState.value.task ?: return
+        // Fenced blocks hold the prompt's own tag examples — a model echoing them must not steer.
+        val text = stripCodeFences(rawText)
 
-        if (task.state == TaskState.PLANNING) {
-            parseAndSaveInvariants(taskId, rawText, task.state.name)
+        // A tag that exists only inside a fence would otherwise be a completely silent no-op:
+        // ignored by the parser and hidden from the chat by stripTags. Say so instead.
+        if (hasControlTag(rawText) && !hasControlTag(text)) {
+            rejectTransition(
+                task.state, task.state,
+                "Служебный тег пришёл внутри блока кода и был проигнорирован. " +
+                "Попросите агента повторить его обычной строкой."
+            )
         }
 
-        if (STEP_DONE_TAG.containsMatchIn(rawText)) {
-            advanceStep(taskId, task)
-            val nextTask    = uiState.value.task
-            val hasNextStep = nextTask != null
-                    && nextTask.state == TaskState.EXECUTION
-                    && nextTask.step <= nextTask.total
-                    && !NEXT_TAG.containsMatchIn(rawText)
-            if (hasNextStep) {
-                sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${nextTask.step}/${nextTask.total}: ${nextTask.current}")
+        // [STEP DONE] → advance the plan. Only meaningful while walking a fresh plan: a stray tag
+        // in another phase used to increment and persist the step counter, and a rework pass has
+        // no steps left to walk.
+        var advanced: TaskData? = null
+        if (task.state == TaskState.EXECUTION && task.reworkNote.isBlank() &&
+            STEP_DONE_TAG.containsMatchIn(text)
+        ) {
+            advanced = advanceStep(task)
+            if (advanced.allStepsDone) {
+                // The terminal condition belongs to code, not to the model remembering a tag.
+                // Waiting for [NEXT: VALIDATION] stranded the task at "Шаг 6/5" with no way out.
+                executeTransition(taskId, TaskState.VALIDATION, reason = "все шаги выполнены")
+                return
             }
-        }
-
-        // [PLAN:] → store plan + hasPlan. Wait for user confirmation ([PLAN_SUBMITTED]).
-        if (task.state == TaskState.PLANNING && PLAN_TAG.containsMatchIn(rawText)) {
-            val plan = parsePlan(rawText)
-            if (plan.isNotEmpty()) {
-                val updated = task.copy(plan = plan, total = plan.size, hasPlan = true)
-                viewModelScope.launch {
-                    taskDao.updateProgress(
-                        id       = updated.id,
-                        state    = updated.state.name,
-                        step     = updated.step,
-                        total    = updated.total,
-                        planJson = encodeList(updated.plan),
-                        doneJson = encodeList(updated.done),
-                        current  = updated.current,
-                        hasPlan  = updated.hasPlan
-                    )
-                }
-                updateState { it.copy(task = updated) }
+            // A co-emitted [NEXT: X] must not be swallowed — fall through to the handler below so
+            // it is either performed or visibly rejected. Silently dropping it is exactly the
+            // failure this day exists to eliminate. If that transition is refused, the run is
+            // resumed at the bottom of this function rather than left with nothing scheduled.
+            if (!NEXT_TAG.containsMatchIn(text)) {
+                sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${advanced.step}/${advanced.total}: ${advanced.current}")
+                return
             }
-            return
         }
 
         // [PLAN_SUBMITTED] → user confirmed the plan → hand off to Arbiter.
-        // No hasPlan guard: Arbiter is the quality gate. If the planner skipped [PLAN:] but
-        // still emitted [PLAN_SUBMITTED], Arbiter will reject for insufficient plan detail.
-        if (task.state == TaskState.PLANNING && PLAN_SUBMITTED_TAG.containsMatchIn(rawText)) {
-            callArbiterAndTransition(taskId)
+        // hasPlan must hold first: calling the Arbiter on a plan the code would refuse to act on
+        // spent a real request to produce an approval that guard 2 then blocked.
+        val current = uiState.value.task ?: return
+        if (current.state == TaskState.PLANNING && PLAN_SUBMITTED_TAG.containsMatchIn(text)) {
+            if (!current.hasPlan) {
+                rejectTransition(
+                    current.state, TaskState.EXECUTION,
+                    "Арбитру нечего проверять: актуального плана нет. Попросите план и подтвердите снова."
+                )
+            } else {
+                callArbiterAndTransition(taskId)
+            }
             return
         }
 
         // [VALIDATION_SUBMITTED] → user confirmed validation → transition to DONE.
         // Validation agent knows nothing about DONE — routing is code's job.
-        if (task.state == TaskState.VALIDATION && VALIDATION_SUBMITTED_TAG.containsMatchIn(rawText)) {
+        if (task.state == TaskState.VALIDATION && VALIDATION_SUBMITTED_TAG.containsMatchIn(text)) {
             executeTransition(taskId, TaskState.DONE)
             return
         }
 
         // [NEXT: X] → other state transitions (EXECUTION → VALIDATION, VALIDATION → EXECUTION rollback).
-        // Planning → Execution excluded: goes through Arbiter via [PLAN_SUBMITTED].
-        // Validation → Done excluded: goes through user confirmation via [VALIDATION_SUBMITTED].
-        val nextMatch = NEXT_TAG.find(rawText)
+        val nextMatch = NEXT_TAG.find(text)
         if (nextMatch != null) {
             val targetName = nextMatch.groupValues[1].uppercase()
             val reason     = nextMatch.groupValues[2].trim()
-            val target     = runCatching { TaskState.valueOf(targetName) }.getOrNull() ?: return
-            executeTransition(taskId, to = target, reason = reason)
+            val target     = runCatching { TaskState.valueOf(targetName) }.getOrNull()
+
+            val applied = when {
+                target == null -> {
+                    // An unknown target used to be dropped silently, which is exactly what this
+                    // day exists to prevent.
+                    rejectTransition(task.state, task.state, "Запрошено неизвестное состояние «$targetName» — переход отклонён.")
+                    false
+                }
+                // PLANNING → EXECUTION is the Arbiter's transition. A raw [NEXT: EXECUTION] used
+                // to reach it through guards 1-2 alone, bypassing the approval gate entirely.
+                task.state == TaskState.PLANNING && target == TaskState.EXECUTION -> {
+                    rejectTransition(
+                        task.state, target,
+                        "Переход PLANNING → EXECUTION возможен только через арбитра. Подтвердите план в чате."
+                    )
+                    false
+                }
+                else -> executeTransition(taskId, to = target, reason = reason)
+            }
+
+            // A refused transition must not also stop the plan: the step was already advanced and
+            // persisted, so without this the run went idle mid-plan with nothing scheduled.
+            if (!applied && advanced != null) {
+                sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${advanced.step}/${advanced.total}: ${advanced.current}")
+            }
+            return
+        }
+
+        // Rework pass closes in code — [STEP DONE] is disabled during rework, so the only other
+        // exit would be a tag the model may never emit.
+        //
+        // Deliberately unconditional, and deliberately last. Last, so an explicit [NEXT: X] above
+        // wins and the EXECUTION → PLANNING rollback stays reachable mid-rework. Unconditional,
+        // because gating it on the auto-triggered turn would let a rework that was interrupted
+        // (stream error, Stop, process restart) sit in EXECUTION with no exit at all — the cost
+        // is that the user gets one turn per rework round rather than a free-form exchange, and
+        // the rework budget bounds the rounds.
+        if (task.state == TaskState.EXECUTION && task.reworkNote.isNotBlank()) {
+            executeTransition(taskId, TaskState.VALIDATION, reason = "доработка выполнена")
         }
     }
 
-    private fun parseAndSaveInvariants(taskId: String, text: String, phase: String) {
+    private suspend fun parseAndSaveInvariants(taskId: String, rawText: String, phase: String) {
+        val text = stripCodeFences(rawText)
         INV_TAG.findAll(text).forEach { match ->
             val key         = match.groupValues[1].trim().replace(" ", "_").lowercase()
             val description = match.groupValues[2].trim()
@@ -725,71 +1100,89 @@ class TransitionViewModel(
                 required    = required.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             )
 
-            viewModelScope.launch {
-                invariantDao.upsert(
-                    InvariantEntity(
-                        taskId       = taskId,
-                        key          = key,
-                        description  = description,
-                        forbidden    = forbidden,
-                        required     = required,
-                        addedInPhase = phase
-                    )
+            invariantDao.upsert(
+                InvariantEntity(
+                    taskId       = taskId,
+                    key          = key,
+                    description  = description,
+                    forbidden    = forbidden,
+                    required     = required,
+                    addedInPhase = phase
                 )
-                updateState { s ->
-                    val updated = s.invariants.filter { it.key != key } + invariant
-                    s.copy(invariants = updated)
-                }
+            )
+            // Match the DAO's IGNORE-on-conflict: invariants are immutable once recorded.
+            // Replacing the in-memory copy let a re-emitted tag without FORBIDDEN= silently
+            // disable an existing keyword check for the rest of the session, while the DB row
+            // — the one that survives a restart — kept the original definition.
+            updateState { s ->
+                if (s.invariants.any { it.key == key }) s
+                else s.copy(invariants = s.invariants + invariant)
             }
         }
     }
 
-    private fun advanceStep(taskId: String, task: TaskData) {
+    /**
+     * Advances to the next plan step and returns the updated task.
+     *
+     * [TaskData.step] is clamped to [TaskData.total]: completion is signalled by
+     * [TaskData.allStepsDone], never by an out-of-range step. "Шаг 6/5" with an empty step name
+     * used to be persisted and shown, and it also poisoned the next system prompt.
+     */
+    private suspend fun advanceStep(task: TaskData): TaskData {
         val newDone    = task.done + task.current
-        val newStep    = task.step + 1
-        val newCurrent = if (newStep <= task.total) task.plan.getOrElse(newStep - 1) { "" } else ""
+        val allDone    = newDone.size >= task.total
+        val newStep    = if (allDone) task.total else task.step + 1
+        val newCurrent = if (allDone) "" else task.plan.getOrElse(newStep - 1) { "" }
         val newTask    = task.copy(step = newStep, done = newDone, current = newCurrent)
-        viewModelScope.launch {
-            taskDao.updateProgress(
-                id      = taskId,
-                state   = newTask.state.name,
-                step    = newTask.step,
-                total   = newTask.total,
-                planJson  = encodeList(newTask.plan),
-                doneJson  = encodeList(newTask.done),
-                current = newTask.current,
-                hasPlan = newTask.hasPlan
-            )
-        }
         updateState { it.copy(task = newTask) }
+        persistTask(newTask)
+        return newTask
     }
 
     // ── Memory update ─────────────────────────────────────────────────
 
-    private fun updateMemory(taskId: String) {
-        viewModelScope.launch {
+    /**
+     * Best-effort enrichment: two extra LLM calls after a user turn.
+     *
+     * These are the most frequent network calls in the module and they used to run in a bare
+     * coroutine with no handler anywhere in the chain, so a single 429 or dropped connection
+     * took the whole process down.
+     */
+    private fun updateMemory(taskId: String, phase: String) {
+        agentScope.launch {
             updateState { it.copy(isExtracting = true) }
-            val task = uiState.value.task ?: run {
-                updateState { it.copy(isExtracting = false) }; return@launch
-            }
-            val messages = uiState.value.messages
-                .filter { it.phase == task.state.name }
-                .map { it.toApiDto() }
+            try {
+                if (uiState.value.task?.id != taskId) return@launch
+                val messages = uiState.value.messages
+                    .filter { it.phase == phase }
+                    .map { it.toApiDto() }
+                if (messages.isEmpty()) return@launch
 
-            val (newProfile, newWorking) = extractor.updateFromChat(
-                messages       = messages,
-                currentProfile = uiState.value.profileFields,
-                currentWorking = uiState.value.workingFacts
-            )
-
-            newProfile.forEach { (k, v) -> profileFactDao.upsert(ProfileFactEntity(taskId, k, v)) }
-            newWorking.forEach { (k, v) -> workingFactDao.upsert(WorkingFactEntity(taskId, k, v)) }
-            updateState { current ->
-                current.copy(
-                    profileFields = if (newProfile.isNotEmpty()) current.profileFields + newProfile else current.profileFields,
-                    workingFacts  = if (newWorking.isNotEmpty()) current.workingFacts + newWorking else current.workingFacts,
-                    isExtracting  = false
+                val (newProfile, newWorking) = extractor.updateFromChat(
+                    messages       = messages,
+                    currentProfile = uiState.value.profileFields,
+                    currentWorking = uiState.value.workingFacts
                 )
+
+                // The task may have been reset while the extractor was running — writing now
+                // would resurrect rows for a task that no longer exists.
+                if (uiState.value.task?.id != taskId) return@launch
+
+                newProfile.forEach { (k, v) -> profileFactDao.upsert(ProfileFactEntity(taskId, k, v)) }
+                newWorking.forEach { (k, v) -> workingFactDao.upsert(WorkingFactEntity(taskId, k, v)) }
+                updateState { current ->
+                    current.copy(
+                        profileFields = if (newProfile.isNotEmpty()) current.profileFields + newProfile else current.profileFields,
+                        workingFacts  = if (newWorking.isNotEmpty()) current.workingFacts + newWorking else current.workingFacts
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never fatal, and never clobber a more relevant error from the main stream.
+                updateState { s -> s.copy(error = s.error ?: "Память не обновлена: ${e.errorMessage()}") }
+            } finally {
+                updateState { it.copy(isExtracting = false) }
             }
         }
     }
@@ -802,17 +1195,47 @@ class TransitionViewModel(
 
     private fun buildContextMessages(task: TaskData): List<MessageDto> {
         val all = uiState.value.messages
-        return when (task.state) {
+        val window = when (task.state) {
             TaskState.VALIDATION -> {
                 val execMsgs = all.filter { it.phase == TaskState.EXECUTION.name }.takeLast(WINDOW_SIZE)
-                val valMsgs  = all.filter { it.phase == TaskState.VALIDATION.name }
-                (execMsgs + valMsgs).map { it.toApiDto() }
+                // Windowed too: across repeated VALIDATION ↔ EXECUTION rounds this list grew
+                // without bound against a 2048-token budget.
+                val valMsgs  = all.filter { it.phase == TaskState.VALIDATION.name }.takeLast(WINDOW_SIZE)
+                execMsgs + valMsgs
             }
             else -> all
                 .filter { it.phase == task.state.name }
                 .takeLast(WINDOW_SIZE)
-                .map { it.toApiDto() }
         }
+        val conversation = window.map { it.toApiDto() }.asValidConversation()
+        // The API rejects an empty messages array; fall back to the task itself.
+        return conversation.ifEmpty { listOf(MessageDto(role = "user", content = task.title)) }
+    }
+
+    /**
+     * Makes a message window acceptable to the Messages API.
+     *
+     * The API requires the first message to be "user" and roles to alternate; either violation
+     * is a hard 400. A plain `takeLast(N)` slice can start on an assistant turn, and the messages
+     * this app authors itself — auto-triggers, invariant retries, Arbiter verdicts — all carry
+     * role "user", so two user turns in a row are routine. Both used to reach the wire untouched:
+     * a long planning conversation started failing on roughly the sixth user turn and never
+     * recovered, because the window shape was recomputed identically on every send.
+     *
+     * Consecutive same-role turns are merged rather than dropped, so no content is lost.
+     */
+    private fun List<MessageDto>.asValidConversation(): List<MessageDto> {
+        val fromFirstUser = dropWhile { it.role != "user" }
+        val merged = mutableListOf<MessageDto>()
+        fromFirstUser.forEach { msg ->
+            val last = merged.lastOrNull()
+            if (last != null && last.role == msg.role) {
+                merged[merged.lastIndex] = last.copy(content = last.content + "\n\n" + msg.content)
+            } else {
+                merged += msg
+            }
+        }
+        return merged
     }
 
     // ── System prompt builder ─────────────────────────────────────────
@@ -827,7 +1250,7 @@ class TransitionViewModel(
                 s.profileFields, taskDesc,
                 task.step, task.total, task.current,
                 task.plan, task.done, s.workingFacts,
-                invariants
+                invariants, task.reworkNote
             )
             TaskState.VALIDATION -> systemValidation(taskDesc, task.plan, task.done, invariants)
             TaskState.DONE       -> systemDone(taskDesc, invariants)
@@ -837,6 +1260,18 @@ class TransitionViewModel(
 
     // ── Streaming ─────────────────────────────────────────────────────
 
+    /**
+     * Runs one LLM turn in [agentScope].
+     *
+     * It deliberately cancels nothing: a follow-up turn (next plan step, invariant retry, the
+     * post-Arbiter auto-trigger) is requested from inside [onDone] and comes straight back here,
+     * so cancelling "the previous stream" would cancel the very coroutine doing the asking.
+     * Superseding a turn is the caller's job — only [sendMessage], [stopGeneration] and
+     * [resetTask] cancel, and all three do it from outside any agent coroutine.
+     *
+     * [onDone] runs after the assistant message is committed, and exactly one follow-up action
+     * may be started from it (see [onResponseComplete]).
+     */
     private fun streamResponse(
         taskId: String,
         phase: String,
@@ -845,21 +1280,24 @@ class TransitionViewModel(
         maxTokens: Int = 1024,
         onDone: suspend (String, LlmCallLog) -> Unit
     ) {
-        streamingJob?.cancel()
-        streamingJob = viewModelScope.launch {
+        agentLaunch {
             var inputTokens  = 0
             var outputTokens = 0
             var accumulated  = ""
+            var failure: Throwable? = null
 
-            val callIndex = uiState.value.callLogs.size + 1
             val callLog = LlmCallLog(
-                index        = callIndex,
+                index        = uiState.value.callLogs.size + 1,
                 phase        = phase,
                 maxTokens    = maxTokens,
                 systemPrompt = system,
                 messages     = messages
             )
 
+            // No cancellation handler here on purpose: cancellation is delivered on resume, i.e.
+            // after the caller that cancelled has already set up the next turn's display state.
+            // Clearing streamingText/isLoading here would wipe the newer turn's spinner. Every
+            // cancel site — stopGeneration, sendMessage, resetTask — resets the display itself.
             api.stream(system, messages, maxTokens)
                 .onEach { chunk ->
                     when (chunk) {
@@ -873,62 +1311,94 @@ class TransitionViewModel(
                         }
                     }
                 }
-                .onCompletion { cause ->
-                    if (cause == null && accumulated.isNotEmpty()) {
-                        val displayContent = stripTags(accumulated)
-                        val msg = ChatMessage(
-                            role         = "assistant",
-                            content      = displayContent,
-                            phase        = phase,
-                            inputTokens  = inputTokens,
-                            outputTokens = outputTokens
-                        )
-                        messageDao.insert(msg.toEntity(taskId))
-                        val completedLog = callLog.copy(
-                            rawResponse  = accumulated,
-                            inputTokens  = inputTokens,
-                            outputTokens = outputTokens
-                        )
-                        updateState {
-                            it.copy(
-                                messages      = it.messages + msg,
-                                streamingText = "",
-                                isLoading     = false,
-                                callLogs      = it.callLogs + completedLog
-                            )
-                        }
-                        onDone(accumulated, completedLog)
-                    } else {
-                        updateState { it.copy(streamingText = "", isLoading = false) }
-                    }
-                }
                 .catch { e ->
-                    updateState { it.copy(streamingText = "", error = e.errorMessage(), isLoading = false) }
+                    failure = e
+                    updateState { it.copy(error = e.errorMessage()) }
                 }
                 .collect {}
+
+            val cause = failure
+            if (cause != null || accumulated.isEmpty()) {
+                // A failed call is still a call: record it so the export shows what happened.
+                // An empty-but-successful stream gets a reason too — it stops the orchestration
+                // just as hard, and used to leave a log entry with neither response nor error.
+                val reason = cause?.errorMessage() ?: "Пустой ответ модели — ни одного текстового блока"
+                updateState {
+                    it.copy(
+                        streamingText = "",
+                        isLoading     = false,
+                        error         = it.error ?: reason,
+                        callLogs      = it.callLogs + callLog.copy(
+                            rawResponse = accumulated,
+                            error       = reason
+                        )
+                    )
+                }
+                return@agentLaunch
+            }
+
+            val msg = ChatMessage(
+                role         = "assistant",
+                content      = stripTags(accumulated),
+                phase        = phase,
+                inputTokens  = inputTokens,
+                outputTokens = outputTokens
+            )
+            messageDao.insert(msg.toEntity(taskId))
+            val completedLog = callLog.copy(
+                rawResponse  = accumulated,
+                inputTokens  = inputTokens,
+                outputTokens = outputTokens
+            )
+            // One atomic update: the streaming bubble is cleared in the same frame the finished
+            // message appears. Clearing earlier left a window where the answer was in neither
+            // streamingText nor messages, and the composer briefly re-opened mid-turn.
+            updateState {
+                it.copy(
+                    messages      = it.messages + msg,
+                    callLogs      = it.callLogs + completedLog,
+                    streamingText = "",
+                    isLoading     = false,
+                    isSettling    = true
+                )
+            }
+
+            try {
+                onDone(accumulated, completedLog)
+            } finally {
+                updateState { it.copy(isSettling = false) }
+            }
         }
     }
 
     // ── Controls ──────────────────────────────────────────────────────
 
     fun stopGeneration() {
-        streamingJob?.cancel()
-        streamingJob = null
+        // Stops the whole pipeline, not just the stream: the Arbiter, a queued follow-up turn
+        // and memory extraction all live in agentScope. Cancelling only the stream used to let
+        // the Arbiter finish and move the task into EXECUTION after the user pressed Stop.
+        cancelAgentWork()
         updateState { it.copy(streamingText = "", isLoading = false, isArbiterChecking = false) }
     }
 
     fun resetTask(context: Context? = null) {
         val taskId = uiState.value.task?.id ?: return
-        viewModelScope.launch {
+        cancelAgentWork()
+        // Clear observable state first: every "is this task still alive?" guard reads uiState,
+        // and a coroutine resuming during the delete sequence would otherwise still see the
+        // old task and write rows into the tables being emptied.
+        updateState { TransitionUiState() }
+        safeLaunch {
             messageDao.deleteByTask(taskId)
             workingFactDao.deleteAll(taskId)
             profileFactDao.deleteAll(taskId)
             invariantDao.deleteAll(taskId)
             taskDao.delete(taskId)
-            context?.cacheDir?.listFiles()
-                ?.filter { it.name.startsWith("llm_log_") && it.extension == "txt" }
-                ?.forEach { it.delete() }
-            updateState { TransitionUiState() }
+            withContext(Dispatchers.IO) {
+                context?.cacheDir?.listFiles()
+                    ?.filter { it.name.startsWith("llm_log_") && it.extension == "txt" }
+                    ?.forEach { it.delete() }
+            }
         }
     }
 
@@ -938,15 +1408,15 @@ class TransitionViewModel(
             updateState { it.copy(error = "Нет вызовов для экспорта") }
             return
         }
-        viewModelScope.launch {
+        safeLaunch {
             try {
-                val content  = LogExporter.format(logs)
-                val fileName = LogExporter.fileName()
-                val file     = java.io.File(context.cacheDir, fileName)
-                file.writeText(content)
-                val uri: Uri = FileProvider.getUriForFile(
-                    context, "${context.packageName}.fileprovider", file
-                )
+                // Formatting concatenates every prompt and response in the session and then
+                // writes them to disk — off the main thread.
+                val uri: Uri = withContext(Dispatchers.IO) {
+                    val file = java.io.File(context.cacheDir, LogExporter.fileName())
+                    file.writeText(LogExporter.format(logs))
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -963,6 +1433,43 @@ class TransitionViewModel(
     fun dismissError() = updateState { it.copy(error = null) }
 
     // ── Helpers ───────────────────────────────────────────────────────
+
+    /**
+     * Fire-and-forget work that must never take the process down.
+     *
+     * Room writes and the network calls behind them ran in bare `viewModelScope.launch` blocks
+     * with no handler anywhere in the chain, so any failure reached the thread's default
+     * uncaught-exception handler. Failures now surface through the snackbar the UI already has.
+     */
+    private fun safeLaunch(block: suspend () -> Unit): Job =
+        viewModelScope.launch { guarded(block) }
+
+    /** Same, but in [agentScope] — use for anything Stop and Reset must be able to interrupt. */
+    private fun agentLaunch(block: suspend () -> Unit): Job =
+        agentScope.launch { guarded(block) }
+
+    private suspend fun guarded(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            updateState { s -> s.copy(error = s.error ?: e.errorMessage(), isLoading = false) }
+        }
+    }
+
+    /** Stops every agent-driven coroutine. The scope itself stays usable afterwards. */
+    private fun cancelAgentWork() = agentScope.coroutineContext.cancelChildren()
+
+    private fun stripCodeFences(text: String): String = text.replace(CODE_FENCE, "")
+
+    /** True if [text] carries any tag that would drive the state machine. */
+    private fun hasControlTag(text: String): Boolean =
+        STEP_DONE_TAG.containsMatchIn(text) ||
+        PLAN_SUBMITTED_TAG.containsMatchIn(text) ||
+        VALIDATION_SUBMITTED_TAG.containsMatchIn(text) ||
+        NEXT_TAG.containsMatchIn(text) ||
+        PLAN_TAG.containsMatchIn(text)
 
     private fun parsePlan(text: String): List<String> {
         val match = PLAN_TAG.find(text) ?: return emptyList()
@@ -991,27 +1498,31 @@ class TransitionViewModel(
     // ── Entity converters ─────────────────────────────────────────────
 
     private fun TaskData.toEntity() = TaskEntity(
-        id       = id,
-        title    = title,
-        state    = state.name,
-        step     = step,
-        total    = total,
-        planJson = encodeList(plan),
-        doneJson = encodeList(done),
-        current  = current,
-        hasPlan  = hasPlan  // Day 15: persisted
+        id          = id,
+        title       = title,
+        state       = state.name,
+        step        = step,
+        total       = total,
+        planJson    = encodeList(plan),
+        doneJson    = encodeList(done),
+        current     = current,
+        hasPlan     = hasPlan,  // Day 15: persisted
+        reworkNote  = reworkNote,
+        reworkCount = reworkCount
     )
 
     private fun TaskEntity.toTaskData() = TaskData(
-        id      = id,
-        title   = title,
-        state   = TaskState.valueOf(state),
-        step    = step,
-        total   = total,
-        plan    = decodeList(planJson),
-        done    = decodeList(doneJson),
-        current = current,
-        hasPlan = hasPlan  // Day 15: restored directly, no inference needed
+        id          = id,
+        title       = title,
+        state       = runCatching { TaskState.valueOf(state) }.getOrDefault(TaskState.PLANNING),
+        step        = step,
+        total       = total,
+        plan        = decodeList(planJson),
+        done        = decodeList(doneJson),
+        current     = current,
+        hasPlan     = hasPlan,  // Day 15: restored directly, no inference needed
+        reworkNote  = reworkNote,
+        reworkCount = reworkCount
     )
 
     private fun ChatMessage.toEntity(taskId: String) = MessageEntity(

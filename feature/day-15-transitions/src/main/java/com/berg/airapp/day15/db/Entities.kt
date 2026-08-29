@@ -24,6 +24,10 @@ data class TaskEntity(
     val doneJson: String = "[]",
     val current: String = "",
     val hasPlan: Boolean = false,
+    /** Validation critique carried into a rework pass — empty in a normal forward run. */
+    val reworkNote: String = "",
+    /** Spent VALIDATION → EXECUTION rounds; bounds the rework loop across restarts too. */
+    val reworkCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )
 
