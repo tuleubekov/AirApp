@@ -4,7 +4,6 @@ import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.Invariant
 import com.berg.airapp.day15.domain.InvariantConflict
-import com.berg.airapp.day15.domain.LlmCallLog
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
 import com.berg.airapp.day15.domain.TaskData
 import com.berg.airapp.day15.domain.TransitionEvent
@@ -51,6 +50,7 @@ data class TransitionUiState(
     /** Day 15: rejected transitions shown as banners — rejection is never silent. */
     val rejectedTransitions: List<RejectedTransitionEvent> = emptyList(),
     val conflictBanners: List<InvariantConflict> = emptyList(),
-    val callLogs: List<LlmCallLog> = emptyList(),
+    /** How many LLM calls have been recorded. The transcripts live in CallLogRecorder. */
+    val callCount: Int = 0,
     val error: String? = null
 )

@@ -265,7 +265,7 @@ fun TransitionScreen(
                 },
                 actions = {
                     if (state.task != null) {
-                        if (state.callLogs.isNotEmpty()) {
+                        if (state.callCount > 0) {
                             IconButton(onClick = { viewModel.shareLog() }) {
                                 Icon(Icons.Outlined.Share, contentDescription = "Экспорт логов")
                             }

@@ -66,6 +66,18 @@ class LayeringTest {
     }
 
     @Test
+    fun `the agent loop does not touch Room or Android directly`() {
+        // It talks to the repository and the store; the day it needs a DAO or a Context is the
+        // day the orchestration stops being testable without an emulator.
+        val forbidden = listOf("com.berg.airapp.day15.db.", "android.", "androidx.")
+        val violations = kotlinFilesIn("agent").flatMap { file ->
+            importsOf(file).filter { imp -> forbidden.any { imp.startsWith(it) } }
+                .map { "${file.name} imports $it" }
+        }
+        assertTrue(violations.joinToString("\n"), violations.isEmpty())
+    }
+
+    @Test
     fun `data depends on db and domain only, never on the network or the screen`() {
         val violations = kotlinFilesIn("data").flatMap { file ->
             importsOf(file)
