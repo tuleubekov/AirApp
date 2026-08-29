@@ -35,6 +35,7 @@ interface LlmClient {
         systemPrompt: String,
         userMessage: String,
         schema: JsonObject,
-        maxTokens: Int = 512
+        maxTokens: Int = 512,
+        temperature: Double? = null
     ): String
 }

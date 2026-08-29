@@ -27,6 +27,14 @@ object TransitionPrompts {
     const val ARBITER_MAX_TOKENS = 256
 
     /**
+     * The Arbiter is the one call that should answer the same way twice.
+     *
+     * Every other phase writes prose and legitimately wants the model's default; a gate judging
+     * five subjective criteria at maximum entropy could approve a plan it had just refused.
+     */
+    const val ARBITER_TEMPERATURE = 0.0
+
+    /**
      * Appended to every prompt that documents a tag by example.
      *
      * Fenced examples are stripped before parsing, so this rule is what keeps the model from

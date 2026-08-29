@@ -594,7 +594,8 @@ class AgentOrchestrator(
                 systemPrompt = system,
                 userMessage  = ARBITER_STUB.single().content,
                 schema       = ArbiterProtocol.SCHEMA,
-                maxTokens    = TransitionPrompts.ARBITER_MAX_TOKENS
+                maxTokens    = TransitionPrompts.ARBITER_MAX_TOKENS,
+                temperature  = TransitionPrompts.ARBITER_TEMPERATURE
             )
         )
     } catch (e: CancellationException) {

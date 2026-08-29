@@ -41,6 +41,10 @@ class FakeLlmClient(private vararg val replies: String) : LlmClient {
     /** Every schema-constrained call, so a test can assert what the Arbiter was shown. */
     val structuredCalls = mutableListOf<String>()
 
+    /** Temperature of the last schema-constrained call. */
+    var structuredTemperature: Double? = null
+        private set
+
     override fun stream(systemPrompt: String, messages: List<MessageDto>, maxTokens: Int): Flow<StreamChunk> {
         calls += systemPrompt to messages
         val reply = replies.getOrElse(next++) { "" }
@@ -65,9 +69,11 @@ class FakeLlmClient(private vararg val replies: String) : LlmClient {
         systemPrompt: String,
         userMessage: String,
         schema: JsonObject,
-        maxTokens: Int
+        maxTokens: Int,
+        temperature: Double?
     ): String {
         structuredCalls += systemPrompt
+        structuredTemperature = temperature
         return verdict
     }
 }

@@ -130,6 +130,7 @@ class AgentOrchestratorTest {
             assertTrue("the Arbiter is asked for fields, not for a tag", system.contains("approved"))
             assertTrue("and it never goes through the chat channel at all",
                 client.calls.none { (sys, _) -> "АРБИТР" in sys })
+            assertEquals("a gate must answer the same way twice", 0.0, client.structuredTemperature!!, 0.0)
         }
 
     @Test

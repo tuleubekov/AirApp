@@ -51,7 +51,8 @@ class TransitionApi(
         systemPrompt: String,
         messages: List<MessageDto>,
         maxTokens: Int,
-        schema: JsonObject?
+        schema: JsonObject?,
+        temperature: Double? = null
     ): Flow<StreamChunk> = channelFlow {
         client.preparePost(BASE_URL) {
             contentType(ContentType.Application.Json)
@@ -64,7 +65,8 @@ class TransitionApi(
                     system       = systemPrompt,
                     messages     = messages,
                     stream       = true,
-                    outputConfig = schema?.let { OutputConfig(OutputFormat(schema = it)) }
+                    outputConfig = schema?.let { OutputConfig(OutputFormat(schema = it)) },
+                    temperature  = temperature
                 )
             )
         }.execute { response ->
@@ -97,17 +99,19 @@ class TransitionApi(
         systemPrompt: String,
         userMessage: String,
         schema: JsonObject,
-        maxTokens: Int
-    ): String = collectText(systemPrompt, userMessage, maxTokens, schema)
+        maxTokens: Int,
+        temperature: Double?
+    ): String = collectText(systemPrompt, userMessage, maxTokens, schema, temperature)
 
     private suspend fun collectText(
         systemPrompt: String,
         userMessage: String,
         maxTokens: Int,
-        schema: JsonObject?
+        schema: JsonObject?,
+        temperature: Double? = null
     ): String {
         val result = StringBuilder()
-        stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens, schema)
+        stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens, schema, temperature)
             .onEach { if (it is StreamChunk.Text) result.append(it.value) }
             .collect()
         return result.toString()
