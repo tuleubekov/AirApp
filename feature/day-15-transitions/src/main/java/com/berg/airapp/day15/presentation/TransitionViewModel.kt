@@ -35,6 +35,9 @@ import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.ParsedInvariant
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
 import com.berg.airapp.day15.domain.TagParser
+import com.berg.airapp.day15.domain.TaskMachine
+import com.berg.airapp.day15.domain.TransitionDecision
+import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.TaskData
 import com.berg.airapp.day15.domain.TaskState
 import com.berg.airapp.day15.domain.TransitionEvent
@@ -92,9 +95,6 @@ class TransitionViewModel(
          * that it is a constant is the isolation guarantee.
          */
         private val ARBITER_STUB = listOf(MessageDto(role = "user", content = "Оцени."))
-
-        /** How many VALIDATION → EXECUTION rounds are allowed before the loop is stopped. */
-        private const val MAX_REWORKS = 2
     }
 
     // ── Init ──────────────────────────────────────────────────────────
@@ -185,148 +185,56 @@ class TransitionViewModel(
     // ── State transitions ─────────────────────────────────────────────
 
     /**
-     * Day 15: Transition logic delegates to [TransitionGuard].
+     * Runs a request through [TaskMachine] and performs whatever it decided.
      *
-     * [TransitionGuard.validate] is the single source of truth for "is this topology legal?".
-     * A rejected transition is never silently dropped — it surfaces as a
-     * [RejectedTransitionEvent] banner so the user always sees why progress stopped.
-     *
-     * Guards applied in order:
-     * 1. [TransitionGuard.validate] — canonical state machine topology
-     * 2. hasPlan          — PLANNING → EXECUTION requires a captured [PLAN:] tag
-     * 3. allStepsDone     — EXECUTION → VALIDATION requires every step reported done
-     * 4. rework budget    — VALIDATION → EXECUTION is capped at [MAX_REWORKS] rounds
-     *
-     * Returns true when the transition was applied. Callers must not announce a transition
-     * before this returns true — the Arbiter used to write "план принят" into the chat and
-     * then get blocked by guard 2 in the same frame.
-     *
-     * [onApplied] runs after the new state is committed and before the phase's auto-trigger,
-     * so an announcement lands in the right place in the conversation.
+     * The ViewModel no longer knows any transition rule — it turns a decision into state,
+     * persistence, a banner and the next turn. Returns true when the task actually moved.
      */
-    private suspend fun executeTransition(
-        taskId: String,
-        to: TaskState,
-        reason: String = "",
-        parsedPlan: List<String> = emptyList(),
+    private suspend fun dispatch(
+        request: TransitionRequest,
         onApplied: (suspend () -> Unit)? = null
     ): Boolean {
         val task = uiState.value.task ?: return false
-
-        // ── Guard 1: canonical transition map ──────────────────────────
-        when (val result = TransitionGuard.validate(task.state, to)) {
-            is TransitionResult.Rejected -> {
-                rejectTransition(task.state, to, result.reason)
-                return false
+        return when (val decision = TaskMachine.decide(task, request)) {
+            is TransitionDecision.Rejected -> {
+                rejectTransition(decision.from, decision.attempted, decision.reason)
+                false
             }
-            is TransitionResult.Allowed -> { /* proceed */ }
-        }
-
-        // ── Guard 2: hasPlan for PLANNING → EXECUTION ──────────────────
-        if (task.state == TaskState.PLANNING && to == TaskState.EXECUTION && !task.hasPlan) {
-            rejectTransition(
-                task.state, to,
-                "Переход PLANNING → EXECUTION заблокирован: план ещё не сформирован. " +
-                "Дождитесь плана и подтвердите переход."
-            )
-            return false
-        }
-
-        // ── Guard 3: EXECUTION → VALIDATION only when the plan is finished ──
-        // Without this a [NEXT: VALIDATION] emitted at step 2 of 5 skipped the rest of the plan.
-        // A rework pass is exempt: it never re-walks the plan, so `done` cannot grow while it is
-        // running and the guard would otherwise be permanently unsatisfiable — an EXECUTION with
-        // no exit at all. Reachable on a task upgraded from a schema version that predates it.
-        if (task.state == TaskState.EXECUTION && to == TaskState.VALIDATION &&
-            task.reworkNote.isBlank() && !task.allStepsDone
-        ) {
-            rejectTransition(
-                task.state, to,
-                "Переход EXECUTION → VALIDATION заблокирован: выполнено ${task.done.size} из ${task.total} шагов."
-            )
-            return false
-        }
-
-        // ── Guard 4: rework budget ─────────────────────────────────────
-        // VALIDATION → EXECUTION → VALIDATION is fully automatic on both sides, so without a
-        // ceiling a disagreeing validator burns API calls forever.
-        if (task.state == TaskState.VALIDATION && to == TaskState.EXECUTION && task.reworkCount >= MAX_REWORKS) {
-            rejectTransition(
-                task.state, to,
-                "Лимит доработок исчерпан ($MAX_REWORKS). Проверьте результат вручную, " +
-                "уточните замечания в чате или сбросьте задачу."
-            )
-            return false
-        }
-
-        // ── Transition approved ────────────────────────────────────────
-        val event   = TransitionEvent(from = task.state, to = to, reason = reason)
-        val newTask = when {
-            // Fresh plan handed to the executor: start at step 1 with a clean slate.
-            task.state == TaskState.PLANNING && to == TaskState.EXECUTION -> {
-                val plan  = parsedPlan.ifEmpty { task.plan }
-                val total = plan.size.coerceAtLeast(1)
-                task.copy(
-                    state = to, plan = plan, total = total,
-                    step = 1, current = plan.firstOrNull() ?: "",
-                    done = emptyList(), hasPlan = false,
-                    reworkNote = "", reworkCount = 0
-                )
+            is TransitionDecision.NeedsArbiter -> {
+                callArbiterAndTransition(task.id)
+                false
             }
-            // Rework: keep what was already done and carry the critique into the prompt.
-            // Resetting to step 1 with an empty `done` made the executor redo everything with
-            // strictly less information than the run that had just been rejected.
-            // The note must never be blank — a blank one falls back to the step-walking prompt,
-            // which at this point would ask for step N/N with an empty step name.
-            task.state == TaskState.VALIDATION && to == TaskState.EXECUTION ->
-                task.copy(
-                    state       = to,
-                    reworkNote  = reason.ifBlank {
-                        "Валидация вернула работу на доработку без конкретных замечаний. " +
-                        "Перепроверь соответствие плану и инвариантам и исправь найденное."
-                    },
-                    reworkCount = task.reworkCount + 1
-                )
-
-            // Rollback to planning: the executor declared the plan unworkable, so it stops being
-            // the current plan. hasPlan stays false until a fresh [PLAN:] arrives — otherwise the
-            // identical rejected plan could be resubmitted and re-approved unchanged.
-            // (Contrast an Arbiter rejection, which leaves hasPlan alone: the plan there is still
-            // the one on the table, the user just has to refine it.)
-            task.state == TaskState.EXECUTION && to == TaskState.PLANNING ->
-                task.copy(state = to, hasPlan = false, reworkNote = "")
-
-            // Leaving EXECUTION for review: the critique has been acted on, drop it.
-            task.state == TaskState.EXECUTION && to == TaskState.VALIDATION ->
-                task.copy(state = to, reworkNote = "")
-
-            else -> task.copy(state = to)
+            is TransitionDecision.Apply -> { apply(decision, onApplied); true }
+            TransitionDecision.Ignore -> false
         }
+    }
 
-        // Commit observable state before persisting: persistTask is a suspending Room write and
-        // therefore a cancellation point, and a cancel landing on its resume would otherwise
-        // leave the row transitioned while the ViewModel still showed the old phase.
+    /**
+     * Commits a decision.
+     *
+     * Observable state first: [persistTask] is a suspending Room write and therefore a
+     * cancellation point, and a cancel landing on its resume would otherwise leave the row
+     * transitioned while the ViewModel still showed the old phase.
+     *
+     * [onApplied] runs after the commit and before the phase's auto-trigger, so an announcement
+     * (the Arbiter's "план принят") lands in the right place — and only for a transition that
+     * actually happened.
+     */
+    private suspend fun apply(
+        decision: TransitionDecision.Apply,
+        onApplied: (suspend () -> Unit)? = null
+    ) {
         updateState { current ->
             current.copy(
-                task             = newTask,
-                transitionEvents = current.transitionEvents + event,
+                task             = decision.task,
+                transitionEvents = decision.event
+                    ?.let { current.transitionEvents + it } ?: current.transitionEvents,
                 planRejected     = false
             )
         }
-        persistTask(newTask)
+        persistTask(decision.task)
         onApplied?.invoke()
-
-        when (to) {
-            TaskState.EXECUTION  ->
-                if (newTask.reworkNote.isNotBlank())
-                    sendAutoTrigger(newTask.id, "Доработай результат по замечаниям валидации.")
-                else
-                    sendAutoTrigger(newTask.id, "Начни выполнение шага 1: ${newTask.current}")
-            TaskState.VALIDATION -> sendAutoTrigger(newTask.id, "Проверь выполненные шаги.")
-            TaskState.DONE       -> sendAutoTrigger(newTask.id, "Подведи итог.")
-            else -> {}
-        }
-        return true
+        decision.trigger?.let { sendAutoTrigger(decision.task.id, it) }
     }
 
     /** Every refusal becomes a visible banner — a rejected transition is never a silent no-op. */
@@ -431,7 +339,7 @@ class TransitionViewModel(
         if (phase == TaskState.PLANNING.name) {
             val tags = TagParser.parse(rawText)
             saveInvariants(taskId, tags.invariants, phase)
-            capturePlan(taskId, tags.plan)
+            dispatch(TransitionRequest.PlanCaptured(tags.plan))
         }
 
         val retryScheduled = enforceInvariants(taskId, rawText, isRetry, phase, callLog, autoTriggered)
@@ -443,17 +351,6 @@ class TransitionViewModel(
         // Auto-triggered turns are skipped: they are the bulk of an N-step plan and each
         // extraction costs two extra LLM calls.
         if (!autoTriggered) updateMemory(taskId, phase)
-    }
-
-    /** [PLAN:] → store the plan and arm the guard. Wait for confirmation ([PLAN_SUBMITTED]). */
-    private suspend fun capturePlan(taskId: String, plan: List<String>) {
-        if (plan.isEmpty()) return
-        val task = uiState.value.task ?: return
-        if (task.id != taskId || task.state != TaskState.PLANNING) return
-        val updated = task.copy(plan = plan, total = plan.size, hasPlan = true)
-        // A fresh plan supersedes any previous Arbiter rejection.
-        updateState { it.copy(task = updated, planRejected = false) }
-        persistTask(updated)
     }
 
     /** Returns true when a retry stream was scheduled — the caller must not also advance. */
@@ -545,13 +442,11 @@ class TransitionViewModel(
     // ── Arbiter ───────────────────────────────────────────────────────
 
     /**
-     * Intercepts PLANNING → EXECUTION and routes it through the Arbiter LLM.
+     * Routes PLANNING → EXECUTION through the Arbiter LLM.
      *
-     * The Arbiter receives only the task, plan, and invariants — no conversation history.
-     * This makes it immune to user pressure: "just do it" never reaches the Arbiter.
-     *
-     * Three outcomes, deliberately distinct:
-     * - approved  → the transition is applied, and only then announced in chat
+     * The Arbiter receives only the task, plan and invariants — no conversation history — so
+     * "just do it" cannot reach it. Three outcomes, deliberately distinct:
+     * - approved  → [TaskMachine] performs the transition, and only then is it announced
      * - rejected  → reason written to chat, stay in PLANNING, plan and hasPlan untouched
      * - unavailable (transport failure or unparseable verdict) → retry banner, nothing persisted
      *
@@ -598,7 +493,7 @@ class TransitionViewModel(
                 when (verdict) {
                     is ArbiterVerdict.Approved ->
                         // Announce only from inside a transition that actually applied.
-                        executeTransition(taskId, TaskState.EXECUTION, parsedPlan = fresh.plan) {
+                        dispatch(TransitionRequest.ArbiterVerdict(approved = true)) {
                             appendSystemMessage(
                                 taskId,
                                 "✅ Арбитр: план принят. Передаю на выполнение.",
@@ -699,95 +594,69 @@ class TransitionViewModel(
             )
         }
 
-        // [STEP DONE] → advance the plan. Only meaningful while walking a fresh plan: a stray tag
-        // in another phase used to increment and persist the step counter, and a rework pass has
-        // no steps left to walk.
-        var advanced: TaskData? = null
-        if (task.state == TaskState.EXECUTION && task.reworkNote.isBlank() && tags.stepDone) {
-            advanced = advanceStep(task)
-            if (advanced.allStepsDone) {
-                // The terminal condition belongs to code, not to the model remembering a tag.
-                // Waiting for [NEXT: VALIDATION] stranded the task at "Шаг 6/5" with no way out.
-                executeTransition(taskId, TaskState.VALIDATION, reason = "все шаги выполнены")
-                return
-            }
-            // A co-emitted [NEXT: X] must not be swallowed — fall through to the handler below so
-            // it is either performed or visibly rejected. Silently dropping it is exactly the
-            // failure this day exists to eliminate. If that transition is refused, the run is
-            // resumed at the bottom of this function rather than left with nothing scheduled.
-            if (tags.next == null) {
-                sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${advanced.step}/${advanced.total}: ${advanced.current}")
-                return
+        // [STEP DONE] → advance the plan.
+        var resumeTrigger: String? = null
+        if (tags.stepDone) {
+            when (val decision = TaskMachine.decide(task, TransitionRequest.StepDone)) {
+                is TransitionDecision.Apply -> {
+                    val steppedWithinPlan = decision.event == null
+                    if (!steppedWithinPlan || tags.next == null) {
+                        apply(decision)
+                        return
+                    }
+                    // A co-emitted [NEXT: X] must not be swallowed — it gets its turn below and
+                    // is either performed or visibly refused. This turn's trigger is held back
+                    // so the two do not both start a stream, and replayed if the tag is refused:
+                    // otherwise the run went idle mid-plan with the step already advanced.
+                    resumeTrigger = decision.trigger
+                    apply(decision.copy(trigger = null))
+                }
+                is TransitionDecision.Rejected -> {
+                    rejectTransition(decision.from, decision.attempted, decision.reason)
+                    return
+                }
+                else -> {}
             }
         }
 
-        // [PLAN_SUBMITTED] → user confirmed the plan → hand off to Arbiter.
-        // hasPlan must hold first: calling the Arbiter on a plan the code would refuse to act on
-        // spent a real request to produce an approval that guard 2 then blocked.
         val current = uiState.value.task ?: return
+
+        // [PLAN_SUBMITTED] → the user confirmed → the machine routes it to the Arbiter.
         if (current.state == TaskState.PLANNING && tags.planSubmitted) {
-            if (!current.hasPlan) {
-                rejectTransition(
-                    current.state, TaskState.EXECUTION,
-                    "Арбитру нечего проверять: актуального плана нет. Попросите план и подтвердите снова."
-                )
-            } else {
-                callArbiterAndTransition(taskId)
-            }
+            dispatch(TransitionRequest.PlanSubmitted)
             return
         }
 
-        // [VALIDATION_SUBMITTED] → user confirmed validation → transition to DONE.
-        // Validation agent knows nothing about DONE — routing is code's job.
-        if (task.state == TaskState.VALIDATION && tags.validationSubmitted) {
-            executeTransition(taskId, TaskState.DONE)
+        // [VALIDATION_SUBMITTED] → the user confirmed the review.
+        // The validation agent knows nothing about DONE — routing is code's job.
+        if (current.state == TaskState.VALIDATION && tags.validationSubmitted) {
+            dispatch(TransitionRequest.ValidationSubmitted)
             return
         }
 
-        // [NEXT: X] → other state transitions (EXECUTION → VALIDATION, VALIDATION → EXECUTION rollback).
+        // [NEXT: X]
         val next = tags.next
         if (next != null) {
             val target = runCatching { TaskState.valueOf(next.target) }.getOrNull()
-
-            val applied = when {
-                target == null -> {
-                    // An unknown target used to be dropped silently, which is exactly what this
-                    // day exists to prevent.
-                    rejectTransition(task.state, task.state, "Запрошено неизвестное состояние «${next.target}» — переход отклонён.")
-                    false
-                }
-                // PLANNING → EXECUTION is the Arbiter's transition. A raw [NEXT: EXECUTION] used
-                // to reach it through guards 1-2 alone, bypassing the approval gate entirely.
-                task.state == TaskState.PLANNING && target == TaskState.EXECUTION -> {
-                    rejectTransition(
-                        task.state, target,
-                        "Переход PLANNING → EXECUTION возможен только через арбитра. Подтвердите план в чате."
-                    )
-                    false
-                }
-                else -> executeTransition(taskId, to = target, reason = next.reason)
+            val applied = if (target == null) {
+                // An unknown target used to be dropped silently, which is exactly what this
+                // day exists to prevent.
+                rejectTransition(
+                    current.state, current.state,
+                    "Запрошено неизвестное состояние «${next.target}» — переход отклонён."
+                )
+                false
+            } else {
+                dispatch(TransitionRequest.Advance(target, next.reason))
             }
-
-            // A refused transition must not also stop the plan: the step was already advanced and
-            // persisted, so without this the run went idle mid-plan with nothing scheduled.
-            if (!applied && advanced != null) {
-                sendAutoTrigger(taskId, "Продолжай. Выполни шаг ${advanced.step}/${advanced.total}: ${advanced.current}")
-            }
+            if (!applied) resumeTrigger?.let { sendAutoTrigger(taskId, it) }
             return
         }
 
-        // Rework pass closes in code — [STEP DONE] is disabled during rework, so the only other
-        // exit would be a tag the model may never emit.
-        //
-        // Deliberately unconditional, and deliberately last. Last, so an explicit [NEXT: X] above
-        // wins and the EXECUTION → PLANNING rollback stays reachable mid-rework. Unconditional,
-        // because gating it on the auto-triggered turn would let a rework that was interrupted
-        // (stream error, Stop, process restart) sit in EXECUTION with no exit at all — the cost
-        // is that the user gets one turn per rework round rather than a free-form exchange, and
-        // the rework budget bounds the rounds.
-        if (task.state == TaskState.EXECUTION && task.reworkNote.isNotBlank()) {
-            executeTransition(taskId, TaskState.VALIDATION, reason = "доработка выполнена")
-        }
+        // A rework turn closes in code — [STEP DONE] is disabled during rework, so the only
+        // other exit would be a tag the model may never emit. Last, so an explicit [NEXT: X]
+        // above wins and the EXECUTION → PLANNING rollback stays reachable mid-rework.
+        dispatch(TransitionRequest.ReworkFinished)
     }
 
     private suspend fun saveInvariants(taskId: String, parsed: List<ParsedInvariant>, phase: String) {
@@ -811,24 +680,6 @@ class TransitionViewModel(
                 else s.copy(invariants = s.invariants + inv.toInvariant())
             }
         }
-    }
-
-    /**
-     * Advances to the next plan step and returns the updated task.
-     *
-     * [TaskData.step] is clamped to [TaskData.total]: completion is signalled by
-     * [TaskData.allStepsDone], never by an out-of-range step. "Шаг 6/5" with an empty step name
-     * used to be persisted and shown, and it also poisoned the next system prompt.
-     */
-    private suspend fun advanceStep(task: TaskData): TaskData {
-        val newDone    = task.done + task.current
-        val allDone    = newDone.size >= task.total
-        val newStep    = if (allDone) task.total else task.step + 1
-        val newCurrent = if (allDone) "" else task.plan.getOrElse(newStep - 1) { "" }
-        val newTask    = task.copy(step = newStep, done = newDone, current = newCurrent)
-        updateState { it.copy(task = newTask) }
-        persistTask(newTask)
-        return newTask
     }
 
     // ── Memory update ─────────────────────────────────────────────────
