@@ -1,7 +1,7 @@
 package com.berg.airapp.day15.agent
 
 import com.berg.airapp.day15.api.StreamChunk
-import com.berg.airapp.day15.api.TransitionApi
+import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.dto.MessageDto
 import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.domain.ArbiterUnavailable
@@ -50,7 +50,7 @@ import kotlinx.coroutines.launch
  * banners and the next turn.
  */
 class AgentOrchestrator(
-    private val api: TransitionApi,
+    private val api: LlmClient,
     private val repository: TaskRepository,
     private val extractor: InvariantExtractor,
     private val store: TransitionStore,

@@ -1,9 +1,9 @@
 package com.berg.airapp.day15.memory
 
-import com.berg.airapp.day15.api.TransitionApi
+import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.dto.MessageDto
 
-class InvariantExtractor(private val api: TransitionApi) {
+class InvariantExtractor(private val api: LlmClient) {
 
     companion object {
         private const val PROFILE_EXTRACTOR = """Ты извлекаешь факты о ПОЛЬЗОВАТЕЛЕ из диалога.

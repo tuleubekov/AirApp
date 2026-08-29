@@ -27,17 +27,17 @@ class TransitionApi(
     private val client: HttpClient,
     private val json: Json,
     private val apiKey: String
-) {
+) : LlmClient {
     companion object {
         private const val BASE_URL = "https://api.anthropic.com/v1/messages"
         private const val ANTHROPIC_VERSION = "2023-06-01"
         const val MODEL = "claude-haiku-4-5"
     }
 
-    fun stream(
+    override fun stream(
         systemPrompt: String,
         messages: List<MessageDto>,
-        maxTokens: Int = 1024
+        maxTokens: Int
     ): Flow<StreamChunk> = channelFlow {
         client.preparePost(BASE_URL) {
             contentType(ContentType.Application.Json)
@@ -67,7 +67,7 @@ class TransitionApi(
         }
     }
 
-    suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int = 512): String {
+    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): String {
         val result = StringBuilder()
         stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens)
             .onEach { if (it is StreamChunk.Text) result.append(it.value) }

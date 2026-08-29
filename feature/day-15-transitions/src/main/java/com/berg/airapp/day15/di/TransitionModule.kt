@@ -1,7 +1,9 @@
 package com.berg.airapp.day15.di
 
 import androidx.room.Room
+import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.TransitionApi
+import com.berg.airapp.day15.data.RoomTaskRepository
 import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.db.MIGRATION_1_2
 import com.berg.airapp.day15.db.MIGRATION_2_3
@@ -34,12 +36,12 @@ fun transitionModule(apiKey: String) = module {
     single { get<TransitionDatabase>().workingFactDao() }
     single { get<TransitionDatabase>().invariantDao() }
 
-    single { TaskRepository(get(), get(), get(), get(), get(), get()) }
+    single<TaskRepository> { RoomTaskRepository(get(), get(), get(), get(), get(), get()) }
     // Application context, not the Activity's: the sharer is used from a coroutine that
     // outlives a configuration change.
     single<LogSharer> { AndroidLogSharer(androidContext()) }
 
-    single { TransitionApi(get<HttpClient>(), get<Json>(), apiKey) }
+    single<LlmClient> { TransitionApi(get<HttpClient>(), get<Json>(), apiKey) }
     single { InvariantExtractor(get()) }
 
     viewModel {

@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.berg.airapp.day15.agent.AgentOrchestrator
 import com.berg.airapp.day15.agent.CallLogRecorder
-import com.berg.airapp.day15.api.TransitionApi
+import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.domain.LogSharer
 import com.berg.airapp.day15.memory.InvariantExtractor
@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
  * for: exposing state, taking user intent, and dismissing banners.
  */
 class TransitionViewModel(
-    api: TransitionApi,
+    api: LlmClient,
     extractor: InvariantExtractor,
     private val repository: TaskRepository,
     private val logSharer: LogSharer
