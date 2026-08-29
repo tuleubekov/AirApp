@@ -1,138 +1,22 @@
 package com.berg.airapp.day15.presentation
 
+import com.berg.airapp.day15.domain.ArbiterUnavailable
+import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.Invariant
-import com.berg.airapp.day15.domain.InvariantViolation
+import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.LlmCallLog
-import java.util.UUID
-
-// ── Task state machine ──────────────────────────────────────────────────
-
-enum class TaskState { IDLE, PLANNING, EXECUTION, VALIDATION, DONE }
-
-// Note: transition topology moved to TransitionGuard (domain layer).
-
-// ── Message type ────────────────────────────────────────────────────────
+import com.berg.airapp.day15.domain.RejectedTransitionEvent
+import com.berg.airapp.day15.domain.TaskData
+import com.berg.airapp.day15.domain.TransitionEvent
 
 /**
- * Controls how a [ChatMessage] is rendered in the UI.
- * Decoupled from [ChatMessage.role], which is the API role ("user" / "assistant").
- */
-enum class MessageType {
-    /** Regular user or assistant chat bubble. */
-    CHAT,
-    /** Arbiter verdict — left-aligned tertiaryContainer bubble. */
-    ARBITER_VERDICT,
-    /** Invariant violation retry prompt — same visual as ARBITER_VERDICT. */
-    INVARIANT_VIOLATION,
-    /**
-     * Auto-generated orchestration trigger ("Начни шаг 1", "Продолжай", etc.).
-     * Stored in DB and sent to the LLM — but never shown in the UI.
-     */
-    AUTO_TRIGGER
-}
-
-// ── Domain models ───────────────────────────────────────────────────────
-
-data class TaskData(
-    val id: String = UUID.randomUUID().toString(),
-    val title: String,
-    val state: TaskState = TaskState.IDLE,
-    val step: Int = 0,
-    val total: Int = 0,
-    val plan: List<String> = emptyList(),
-    val done: List<String> = emptyList(),
-    val current: String = "",
-    /**
-     * Code guard: true when [PLAN:] tag was parsed in PLANNING phase.
-     * PLANNING → EXECUTION is only allowed if hasPlan == true.
-     *
-     * Day 15: this flag is now persisted in TaskEntity — app restart no longer loses it.
-     *
-     * Lifecycle: set by a [PLAN:] tag, cleared on entering EXECUTION, restored on an
-     * EXECUTION → PLANNING rollback (the plan survives the rollback, so the guard must too).
-     * An Arbiter rejection does NOT clear it — the plan still exists, the user refines and
-     * resubmits it. Clearing it there produced an unrecoverable "план принят" / "план ещё
-     * не сформирован" dead-end.
-     */
-    val hasPlan: Boolean = false,
-    /**
-     * What VALIDATION asked to fix, carried into the EXECUTION system prompt.
-     * Blank in a normal forward run; non-blank means "this is a rework pass, do not walk
-     * the plan from step 1 again". Previously the reason was captured and thrown away.
-     */
-    val reworkNote: String = "",
-    /** How many VALIDATION → EXECUTION rounds have been spent. Bounds the rework loop. */
-    val reworkCount: Int = 0
-) {
-    /**
-     * True once every plan step has been reported done.
-     *
-     * [step] is clamped to [total], so completion is never signalled by an out-of-range step —
-     * "Шаг 6/5" is no longer representable, and the EXECUTION → VALIDATION transition is driven
-     * by this flag in code rather than by the model remembering to emit [NEXT: VALIDATION].
-     */
-    val allStepsDone: Boolean
-        get() = total > 0 && done.size >= total
-}
-
-data class ChatMessage(
-    val id: String = UUID.randomUUID().toString(),
-    /** API role: "user" or "assistant". Never use custom values — see [type] for UI rendering. */
-    val role: String,
-    val content: String,
-    val phase: String = "",
-    val inputTokens: Int = 0,
-    val outputTokens: Int = 0,
-    /** UI rendering hint — decoupled from [role]. Defaults to [MessageType.CHAT]. */
-    val type: MessageType = MessageType.CHAT
-)
-
-/** A successful (or rollback) transition that the user sees as a banner. */
-data class TransitionEvent(
-    val id: String = UUID.randomUUID().toString(),
-    val from: TaskState,
-    val to: TaskState,
-    val reason: String = ""
-) {
-    val isRollback: Boolean
-        get() = from == TaskState.VALIDATION && to == TaskState.EXECUTION ||
-                from == TaskState.EXECUTION  && to == TaskState.PLANNING
-}
-
-/**
- * Day 15: An attempted transition that was rejected by [TransitionGuard].
+ * Everything the screen renders, and nothing else.
  *
- * Surfaces to the user so the refusal is visible — not a silent no-op.
- * Example: LLM emits [NEXT: EXECUTION] before a plan exists →
- *   "⛔ Переход PLANNING → EXECUTION запрещён — план ещё не сформирован"
+ * The task models, the message types and the transition events used to live in this file under a
+ * `// ── Domain models ──` comment — which was the only thing separating the layers, and it lost:
+ * `domain/TransitionGuard` ended up importing `TaskState` from here. They now live in `domain`,
+ * and this file is what its name says.
  */
-data class RejectedTransitionEvent(
-    val id: String = UUID.randomUUID().toString(),
-    val from: TaskState,
-    val attempted: TaskState,
-    val reason: String
-)
-
-data class InvariantConflict(
-    val id: String = UUID.randomUUID().toString(),
-    val violations: List<InvariantViolation>,
-    val isFinal: Boolean = false
-)
-
-/**
- * The Arbiter could not be reached — a transport failure, not a plan-quality judgement.
- *
- * Previously both collapsed into the same "REJECTED" branch, so a dropped connection was
- * reported to the user as "уточните детали" and destructively cleared hasPlan. Now the plan
- * is left untouched and the user gets a retry.
- */
-data class ArbiterUnavailable(
-    val id: String = UUID.randomUUID().toString(),
-    val cause: String
-)
-
-// ── UI state ────────────────────────────────────────────────────────────
-
 data class TransitionUiState(
     val task: TaskData? = null,
     val messages: List<ChatMessage> = emptyList(),

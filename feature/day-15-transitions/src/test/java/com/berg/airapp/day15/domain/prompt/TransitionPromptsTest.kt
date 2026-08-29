@@ -1,7 +1,7 @@
 package com.berg.airapp.day15.domain.prompt
 
 import com.berg.airapp.day15.domain.Invariant
-import com.berg.airapp.day15.presentation.TaskState
+import com.berg.airapp.day15.domain.TaskState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -6,14 +6,14 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewModelScope
 import com.berg.airapp.core.presentation.BaseViewModel
-import com.berg.airapp.day15.api.TransitionApi
 import com.berg.airapp.day15.api.StreamChunk
+import com.berg.airapp.day15.api.TransitionApi
 import com.berg.airapp.day15.api.dto.MessageDto
+import com.berg.airapp.day15.data.encodeList
 import com.berg.airapp.day15.data.toChatMessage
 import com.berg.airapp.day15.data.toEntity
 import com.berg.airapp.day15.data.toInvariant
 import com.berg.airapp.day15.data.toTaskData
-import com.berg.airapp.day15.data.encodeList
 import com.berg.airapp.day15.db.InvariantDao
 import com.berg.airapp.day15.db.InvariantEntity
 import com.berg.airapp.day15.db.MessageDao
@@ -22,13 +22,22 @@ import com.berg.airapp.day15.db.ProfileFactEntity
 import com.berg.airapp.day15.db.TaskDao
 import com.berg.airapp.day15.db.WorkingFactDao
 import com.berg.airapp.day15.db.WorkingFactEntity
-import com.berg.airapp.day15.domain.InvariantChecker
+import com.berg.airapp.day15.domain.ArbiterUnavailable
+import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.InvariantCheckResult
+import com.berg.airapp.day15.domain.InvariantChecker
+import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.InvariantViolation
 import com.berg.airapp.day15.domain.LlmCallLog
 import com.berg.airapp.day15.domain.LogExporter
+import com.berg.airapp.day15.domain.LoggedMessage
+import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.ParsedInvariant
+import com.berg.airapp.day15.domain.RejectedTransitionEvent
 import com.berg.airapp.day15.domain.TagParser
+import com.berg.airapp.day15.domain.TaskData
+import com.berg.airapp.day15.domain.TaskState
+import com.berg.airapp.day15.domain.TransitionEvent
 import com.berg.airapp.day15.domain.TransitionGuard
 import com.berg.airapp.day15.domain.TransitionResult
 import com.berg.airapp.day15.domain.Verdict
@@ -40,11 +49,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class TransitionViewModel(
     private val api: TransitionApi,
@@ -564,7 +573,7 @@ class TransitionViewModel(
                     phase        = "ARBITER",
                     maxTokens    = TransitionPrompts.ARBITER_MAX_TOKENS,
                     systemPrompt = system,
-                    messages     = ARBITER_STUB
+                    messages     = ARBITER_STUB.toLogged()
                 )
 
                 val result  = callSilent(system, TransitionPrompts.ARBITER_MAX_TOKENS)
@@ -872,6 +881,9 @@ class TransitionViewModel(
 
     // ── Per-phase context ─────────────────────────────────────────────
 
+    /** The call log keeps its own value type, so it does not depend on the transport DTO. */
+    private fun List<MessageDto>.toLogged() = map { LoggedMessage(it.role, it.content) }
+
     /** Map to a valid API MessageDto — role must be "user" or "assistant". */
     private fun ChatMessage.toApiDto() =
         MessageDto(role = if (role == "user" || role == "assistant") role else "user", content = content)
@@ -974,7 +986,7 @@ class TransitionViewModel(
                 phase        = phase,
                 maxTokens    = maxTokens,
                 systemPrompt = system,
-                messages     = messages
+                messages     = messages.toLogged()
             )
 
             // No cancellation handler here on purpose: cancellation is delivered on resume, i.e.

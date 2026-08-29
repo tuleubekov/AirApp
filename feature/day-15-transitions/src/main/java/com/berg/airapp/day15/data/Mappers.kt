@@ -3,12 +3,12 @@ package com.berg.airapp.day15.data
 import com.berg.airapp.day15.db.InvariantEntity
 import com.berg.airapp.day15.db.MessageEntity
 import com.berg.airapp.day15.db.TaskEntity
+import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.Invariant
+import com.berg.airapp.day15.domain.MessageType
+import com.berg.airapp.day15.domain.TaskData
+import com.berg.airapp.day15.domain.TaskState
 import com.berg.airapp.day15.domain.toKeywordList
-import com.berg.airapp.day15.presentation.ChatMessage
-import com.berg.airapp.day15.presentation.MessageType
-import com.berg.airapp.day15.presentation.TaskData
-import com.berg.airapp.day15.presentation.TaskState
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -17,9 +17,6 @@ import kotlinx.serialization.json.Json
  *
  * Decoding stays defensive: a bad row degrades one field instead of taking the whole restore path
  * down with it. That includes `state`, which used to be the one unguarded `valueOf` on the path.
- *
- * NOTE: still references the task models in `presentation`; they move to `domain` in этап 2 and
- * these signatures then stop crossing a layer.
  */
 
 private val json = Json

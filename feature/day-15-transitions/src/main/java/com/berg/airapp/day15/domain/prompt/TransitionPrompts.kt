@@ -1,7 +1,7 @@
 package com.berg.airapp.day15.domain.prompt
 
 import com.berg.airapp.day15.domain.Invariant
-import com.berg.airapp.day15.presentation.TaskState
+import com.berg.airapp.day15.domain.TaskState
 
 /**
  * The behavioural specification of all five agents.
@@ -12,9 +12,6 @@ import com.berg.airapp.day15.presentation.TaskState
  * Arbiter sees only the task, the plan and the invariants" could be asserted by nobody.
  *
  * The token budget lives here too: a phase's prompt and its `max_tokens` change together.
- *
- * NOTE: still imports [TaskState] from `presentation`, exactly as `TransitionGuard` does. The
- * layering is corrected in one move in этап 2, when the task models leave the presentation package.
  */
 object TransitionPrompts {
 

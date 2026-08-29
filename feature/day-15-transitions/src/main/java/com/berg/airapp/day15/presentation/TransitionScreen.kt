@@ -3,6 +3,7 @@ package com.berg.airapp.day15.presentation
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -68,8 +68,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.berg.airapp.core.presentation.ErrorSnackbarEffect
 import com.berg.airapp.core.presentation.ErrorSnackbarHost
+import com.berg.airapp.day15.domain.ArbiterUnavailable
+import com.berg.airapp.day15.domain.ChatMessage
+import com.berg.airapp.day15.domain.InvariantConflict
+import com.berg.airapp.day15.domain.MessageType
+import com.berg.airapp.day15.domain.RejectedTransitionEvent
+import com.berg.airapp.day15.domain.TaskData
+import com.berg.airapp.day15.domain.TaskState
+import com.berg.airapp.day15.domain.TransitionEvent
 import org.koin.androidx.compose.koinViewModel
-import com.berg.airapp.day15.presentation.MessageType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -1,6 +1,5 @@
 package com.berg.airapp.day15.domain
 
-import com.berg.airapp.day15.presentation.TaskState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

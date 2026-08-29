@@ -666,7 +666,7 @@ data class ParsedTags(
 
 **1.3 `data/Mappers.kt`** — забирает `:984-987` и `:993-1043`.
 
-### Этап 2 — Domain перестаёт зависеть от presentation
+### Этап 2 — Domain перестаёт зависеть от presentation ✅ ВЫПОЛНЕНО
 
 **2.1** Перенести из `presentation/TransitionUiState.kt` в `domain/`:
 `TaskState` → `domain/TaskState.kt`; `TaskData`, `ChatMessage` → `domain/Task.kt`;
@@ -959,3 +959,54 @@ fence pairing and eat a real tag`), и только его.
 `presentation` — ровно как `TransitionGuard` до них. Это не расширение проблемы, а её
 перенос в одно место: этап 2 переносит модели задачи в `domain` и закрывает все три импорта
 одним движением.
+
+---
+
+## 9. Журнал: этап 2
+
+Только переносы типов и разворот зависимостей. Поведение не менялось. Не закоммичено.
+
+### Что переехало
+
+| Из | В | Что |
+|---|---|---|
+| `presentation/TransitionUiState.kt` | `domain/TaskState.kt` | `TaskState` |
+| " | `domain/Task.kt` | `TaskData`, `ChatMessage`, `MessageType` |
+| " | `domain/TransitionEvents.kt` | `TransitionEvent`, `RejectedTransitionEvent`, `InvariantConflict`, `ArbiterUnavailable` |
+
+`presentation/TransitionUiState.kt`: **172 → 56 строк**, остался только `TransitionUiState`.
+`LlmCallLog` получил собственный `LoggedMessage(role, content)` вместо `api.dto.MessageDto` —
+маппинг делает ViewModel на границе транспорта.
+
+`MessageType` переехал вместе с `ChatMessage`, а не остался в UI, как предполагал план: он не
+только про отрисовку — он персистится колонкой `type` и определяет, попадёт ли сообщение в
+контекст модели (`AUTO_TRIGGER` уходит в LLM, но скрыт от пользователя). Оставить его в
+`presentation` означало бы domain → presentation ради одного поля.
+
+### Что это дало
+
+`grep -rn '^import com.berg.airapp.day15.(presentation|api|db|data|memory|di)' domain/` → пусто.
+Домен больше не тянет за собой ни экран, ни сеть; KDoc `TransitionGuard` («топология живёт
+здесь, в domain-слое») наконец не опровергается импортом прямо над собой.
+
+Схлопнут дубль `isRollback`: правило отката было определено дважды — живая копия в
+`presentation`, мёртвая в `domain`. Теперь одно определение в `TransitionGuard`, а
+`TransitionEvent.isRollback` делегирует.
+
+### Тесты
+
+`LayeringTest` — 3 теста, которые сторожат саму границу: domain не импортирует другие слои
+модуля, domain не импортирует Android, `data` не тянет `api`/`presentation`.
+
+Всего **41 тест, все зелёные**. Проверено мутацией: добавление
+`import ...presentation.TransitionUiState` в `domain/TaskState.kt` роняет ровно
+`domain depends on nothing else in this module`.
+
+Это важнее остальных тестов: разворот зависимостей — единственная правка, которая иначе
+молча откатывается первой же строчкой `import` в чужой ветке.
+
+### Остаток
+
+`TaskData`/`TaskState` живут в domain, но машина состояний всё ещё размазана — гарды 2-4,
+сброс полей и арифметика шагов остались в ViewModel. Это ровно предмет **этапа 3** (`TaskMachine`),
+и теперь для него есть куда переезжать.

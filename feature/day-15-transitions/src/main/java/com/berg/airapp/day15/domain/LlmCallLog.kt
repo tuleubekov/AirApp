@@ -1,6 +1,5 @@
 package com.berg.airapp.day15.domain
 
-import com.berg.airapp.day15.api.dto.MessageDto
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -11,7 +10,7 @@ data class LlmCallLog(
     val phase: String,
     val maxTokens: Int,
     val systemPrompt: String,
-    val messages: List<MessageDto>,
+    val messages: List<LoggedMessage>,
     val rawResponse: String = "",
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
@@ -24,6 +23,9 @@ data class LlmCallLog(
      */
     val error: String = ""
 )
+
+/** What was actually sent, kept independent of the transport DTO. */
+data class LoggedMessage(val role: String, val content: String)
 
 data class InvariantCheckResult(
     val key: String,

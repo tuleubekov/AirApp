@@ -1,7 +1,5 @@
 package com.berg.airapp.day15.domain
 
-import com.berg.airapp.day15.presentation.TaskState
-
 /**
  * Day 15: Controlled state transitions — the state machine topology lives here,
  * in the domain layer, not scattered across the ViewModel.
