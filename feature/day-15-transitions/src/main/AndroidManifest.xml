@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The module declares its own provider under its own authority instead of borrowing the one in
+  :app, which is documented there as belonging to Day 14. Sharing worked only because that entry
+  happened to exist; deleting it would have broken this module at runtime only.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="com.berg.airapp.day15.platform.Day15FileProvider"
+            android:authorities="${applicationId}.day15.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/day15_file_provider_paths" />
+        </provider>
+    </application>
+</manifest>

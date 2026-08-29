@@ -52,6 +52,20 @@ class LayeringTest {
     }
 
     @Test
+    fun `the ViewModel does not reach the database or the Android framework directly`() {
+        // Persistence goes through TaskRepository and file sharing through LogSharer, so the
+        // orchestration is exercisable without Room, without an Activity Context, and without
+        // the FileProvider entry that used to live in another module.
+        val forbidden = listOf("com.berg.airapp.day15.db.", "android.content.", "android.net.",
+                               "androidx.core.content.FileProvider", "java.io.File")
+        val violations = kotlinFilesIn("presentation").flatMap { file ->
+            importsOf(file).filter { imp -> forbidden.any { imp.startsWith(it) } }
+                .map { "${file.name} imports $it" }
+        }
+        assertTrue(violations.joinToString("\n"), violations.isEmpty())
+    }
+
+    @Test
     fun `data depends on db and domain only, never on the network or the screen`() {
         val violations = kotlinFilesIn("data").flatMap { file ->
             importsOf(file)

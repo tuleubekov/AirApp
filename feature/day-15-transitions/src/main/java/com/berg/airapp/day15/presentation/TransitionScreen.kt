@@ -128,7 +128,7 @@ fun TransitionScreen(
             text  = { Text("Удалит задачу, переписку, инварианты и все данные памяти.") },
             confirmButton = {
                 TextButton(
-                    onClick = { viewModel.resetTask(context); showResetDialog = false },
+                    onClick = { viewModel.resetTask(); showResetDialog = false },
                     colors  = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("Сбросить") }
             },
@@ -266,7 +266,7 @@ fun TransitionScreen(
                 actions = {
                     if (state.task != null) {
                         if (state.callLogs.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.shareLog(context) }) {
+                            IconButton(onClick = { viewModel.shareLog() }) {
                                 Icon(Icons.Outlined.Share, contentDescription = "Экспорт логов")
                             }
                         }

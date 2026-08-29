@@ -74,8 +74,13 @@ interface InvariantDao {
     @Query("SELECT * FROM tr_invariants WHERE taskId = :taskId ORDER BY addedInPhase ASC")
     suspend fun loadByTask(taskId: String): List<InvariantEntity>
 
+    /**
+     * IGNORE, not REPLACE: an invariant is immutable once recorded — the model may not weaken a
+     * constraint by re-emitting the tag. Returns the new rowId, or -1 when the row already
+     * existed, so callers can keep the in-memory copy in step with what was actually stored.
+     */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun upsert(invariant: InvariantEntity)
+    suspend fun insertIfAbsent(invariant: InvariantEntity): Long
 
     @Query("DELETE FROM tr_invariants WHERE taskId = :taskId AND `key` = :key")
     suspend fun delete(taskId: String, key: String)

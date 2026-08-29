@@ -715,7 +715,7 @@ object TaskMachine { fun decide(task: TaskData, request: TransitionRequest): Tra
 остаётся и повторная подача возможна · `StepDone` на последнем шаге даёт `Apply(VALIDATION)` ·
 откат сохраняет `done` · N откатов подряд дают `Rejected`.
 
-### Этап 4 — `TaskRepository` и границы платформы
+### Этап 4 — `TaskRepository` и границы платформы ✅ ВЫПОЛНЕНО
 
 **4.1 `data/TaskRepository.kt`** — забирает 5 DAO, мапперы, JSON-кодек, четыре копии 8-аргументного
 `updateProgress` (C5):
@@ -1076,3 +1076,58 @@ PLANNING→EXECUTION через гарды 1-2, минуя гейт, ради к
 
 Следующее по плану — **этап 4** (`TaskRepository` + `LogSharer`): 5 DAO и `Context` уходят
 из ViewModel, конструктор с 7 параметров до 4.
+
+---
+
+## 11. Журнал: этап 4
+
+Персистентность и Android ушли из ViewModel. Не закоммичено.
+
+### Что появилось
+
+| Файл | Строк | Роль |
+|---|---:|---|
+| `data/TaskRepository.kt` | 114 | единственное, что знает, как задача хранится |
+| `domain/LogSharer.kt` | 14 | интерфейс шаринга логов |
+| `platform/AndroidLogSharer.kt` | 46 | реализация: файл, FileProvider, share sheet |
+| `platform/Day15FileProvider.kt` | 12 | собственный provider модуля |
+| `src/main/AndroidManifest.xml` + `res/xml/day15_file_provider_paths.xml` | — | модуль перестал зависеть от манифеста `:app` |
+
+Конструктор ViewModel: **7 параметров → 4** (`api`, `extractor`, `repository`, `logSharer`);
+в Koin — четыре `get()` вместо семи. `TransitionViewModel.kt`: **1011 → 938 строк**.
+
+### Что это дало
+
+- **Одна реализация записи задачи.** `saveTask` вместо четырёх копий 8-аргументного
+  `updateProgress`. Новое персистентное поле — одна правка, а не четыре расходящихся.
+- **Иммутабельность инвариантов стала структурной.** `insertIfAbsent` возвращает rowId
+  (`-1` при конфликте), и память обновляется **только если строка реально записалась**.
+  Раньше код обновлял память безусловно, а БД молча игнорировала — показанное и применяемое
+  расходились до ближайшего перезапуска.
+- **`resetTask` стал атомарным** — `db.withTransaction` вместо пяти последовательных удалений.
+- **Модуль перестал скрыто зависеть от `:app`.** Он объявляет свой provider под своей
+  authority. Merger склеивает `<provider>` по имени класса, поэтому понадобился подкласс
+  `Day15FileProvider` — с `androidx.core.content.FileProvider` сборка падала на конфликте.
+- **`Context` больше не параметр метода ViewModel.** `shareLog()` и `resetTask()` без
+  аргументов; `AndroidLogSharer` берёт **application**-контекст, а не Activity.
+
+### Тесты
+
+`LayeringTest` пополнился четвёртым: presentation не импортирует `db`, `android.content`,
+`android.net`, `FileProvider` и `java.io.File`. Проверено мутацией — возврат импорта
+`db.TaskDao` в ViewModel роняет именно его.
+
+Всего **68 тестов, все зелёные**.
+
+### Честный пробел
+
+Транзакционность `clear()` **тестом не покрыта**: мутация `db.withTransaction { }` →
+обычного блока проходит все тесты. Для проверки нужна in-memory Room + Robolectric —
+отдельная инфраструктура, которой в модуле нет. Отмечаю явно, чтобы это не выглядело
+покрытым.
+
+### Остаток
+
+`TransitionViewModel` — 938 строк: в нём остались оркестрация (`streamResponse`,
+`sendAutoTrigger`, `onResponseComplete`, арбитр) и `callLogs` в UI-состоянии.
+Это предмет **этапа 5**.

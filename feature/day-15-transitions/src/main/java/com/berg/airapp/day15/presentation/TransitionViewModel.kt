@@ -1,27 +1,12 @@
 package com.berg.airapp.day15.presentation
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import androidx.core.content.FileProvider
 import androidx.lifecycle.viewModelScope
 import com.berg.airapp.core.presentation.BaseViewModel
 import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.TransitionApi
 import com.berg.airapp.day15.api.dto.MessageDto
-import com.berg.airapp.day15.data.encodeList
-import com.berg.airapp.day15.data.toChatMessage
+import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.data.toEntity
-import com.berg.airapp.day15.data.toInvariant
-import com.berg.airapp.day15.data.toTaskData
-import com.berg.airapp.day15.db.InvariantDao
-import com.berg.airapp.day15.db.InvariantEntity
-import com.berg.airapp.day15.db.MessageDao
-import com.berg.airapp.day15.db.ProfileFactDao
-import com.berg.airapp.day15.db.ProfileFactEntity
-import com.berg.airapp.day15.db.TaskDao
-import com.berg.airapp.day15.db.WorkingFactDao
-import com.berg.airapp.day15.db.WorkingFactEntity
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.InvariantCheckResult
@@ -29,19 +14,19 @@ import com.berg.airapp.day15.domain.InvariantChecker
 import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.InvariantViolation
 import com.berg.airapp.day15.domain.LlmCallLog
-import com.berg.airapp.day15.domain.LogExporter
+import com.berg.airapp.day15.domain.LogSharer
 import com.berg.airapp.day15.domain.LoggedMessage
 import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.ParsedInvariant
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
 import com.berg.airapp.day15.domain.TagParser
-import com.berg.airapp.day15.domain.TaskMachine
-import com.berg.airapp.day15.domain.TransitionDecision
-import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.TaskData
+import com.berg.airapp.day15.domain.TaskMachine
 import com.berg.airapp.day15.domain.TaskState
+import com.berg.airapp.day15.domain.TransitionDecision
 import com.berg.airapp.day15.domain.TransitionEvent
 import com.berg.airapp.day15.domain.TransitionGuard
+import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.TransitionResult
 import com.berg.airapp.day15.domain.Verdict
 import com.berg.airapp.day15.domain.prompt.TransitionPrompts
@@ -61,11 +46,8 @@ import kotlinx.coroutines.withContext
 class TransitionViewModel(
     private val api: TransitionApi,
     private val extractor: InvariantExtractor,
-    private val taskDao: TaskDao,
-    private val messageDao: MessageDao,
-    private val profileFactDao: ProfileFactDao,
-    private val workingFactDao: WorkingFactDao,
-    private val invariantDao: InvariantDao
+    private val repository: TaskRepository,
+    private val logSharer: LogSharer
 ) : BaseViewModel<TransitionUiState>(TransitionUiState()) {
 
     /**
@@ -104,23 +86,18 @@ class TransitionViewModel(
     }
 
     private suspend fun loadFromDb() {
-        val entity     = taskDao.loadLatest() ?: return
-        val messages   = messageDao.loadByTask(entity.id).map { it.toChatMessage() }
-        val profile    = profileFactDao.loadByTask(entity.id).associate { it.key to it.value }
-        val working    = workingFactDao.loadByTask(entity.id).associate { it.key to it.value }
-        val invariants = invariantDao.loadByTask(entity.id).map { it.toInvariant() }
-        val task       = entity.toTaskData()
+        val snapshot = repository.loadLatest() ?: return
         // planRejected is not a column — derive it, so a restart does not resurrect the
         // "План готов" hint underneath a rejection that is still the last word in the chat.
-        val rejected = messages.lastOrNull { it.type == MessageType.ARBITER_VERDICT }
+        val rejected = snapshot.messages.lastOrNull { it.type == MessageType.ARBITER_VERDICT }
             ?.content?.startsWith("❌") == true
         updateState {
             it.copy(
-                task          = task,
-                messages      = messages,
-                profileFields = profile,
-                workingFacts  = working,
-                invariants    = invariants,
+                task          = snapshot.task,
+                messages      = snapshot.messages,
+                profileFields = snapshot.profile,
+                workingFacts  = snapshot.working,
+                invariants    = snapshot.invariants,
                 planRejected  = rejected
             )
         }
@@ -161,7 +138,7 @@ class TransitionViewModel(
                 )
             }
             agentLaunch {
-                messageDao.insert(userMsg.toEntity(s.task.id))
+                repository.appendMessage(s.task.id, userMsg)
                 sendChatMessage(s.task.id)
             }
         }
@@ -172,9 +149,9 @@ class TransitionViewModel(
     private fun startTask(title: String) {
         val task = TaskData(title = title, state = TaskState.PLANNING)
         agentLaunch {
-            taskDao.save(task.toEntity())
+            repository.createTask(task)
             val userMsg = ChatMessage(role = "user", content = title, phase = TaskState.PLANNING.name)
-            messageDao.insert(userMsg.toEntity(task.id))
+            repository.appendMessage(task.id, userMsg)
             updateState {
                 it.copy(task = task, messages = listOf(userMsg), isLoading = true, error = null)
             }
@@ -232,7 +209,7 @@ class TransitionViewModel(
                 planRejected     = false
             )
         }
-        persistTask(decision.task)
+        repository.saveTask(decision.task)
         onApplied?.invoke()
         decision.trigger?.let { sendAutoTrigger(decision.task.id, it) }
     }
@@ -247,22 +224,6 @@ class TransitionViewModel(
         }
     }
 
-    /** Single implementation of "persist the whole task" — was open-coded at four call sites. */
-    private suspend fun persistTask(task: TaskData) {
-        taskDao.updateProgress(
-            id           = task.id,
-            state        = task.state.name,
-            step         = task.step,
-            total        = task.total,
-            planJson     = encodeList(task.plan),
-            doneJson     = encodeList(task.done),
-            current      = task.current,
-            hasPlan      = task.hasPlan,
-            reworkNote   = task.reworkNote,
-            reworkCount  = task.reworkCount
-        )
-    }
-
     /** Appends an app-authored message (Arbiter verdict, invariant retry) to chat and DB. */
     private suspend fun appendSystemMessage(
         taskId: String,
@@ -271,7 +232,7 @@ class TransitionViewModel(
         type: MessageType
     ) {
         val msg = ChatMessage(role = "user", content = content, phase = phase.name, type = type)
-        messageDao.insert(msg.toEntity(taskId))
+        repository.appendMessage(taskId, msg)
         updateState { it.copy(messages = it.messages + msg) }
     }
 
@@ -290,7 +251,7 @@ class TransitionViewModel(
     fun removeInvariant(key: String) {
         val taskId = uiState.value.task?.id ?: return
         safeLaunch {
-            invariantDao.delete(taskId, key)
+            repository.deleteInvariant(taskId, key)
             updateState { it.copy(invariants = it.invariants.filter { inv -> inv.key != key }) }
         }
     }
@@ -398,7 +359,7 @@ class TransitionViewModel(
             phase   = uiState.value.task?.state?.name ?: "",
             type    = MessageType.INVARIANT_VIOLATION
         )
-        messageDao.insert(retryMsg.toEntity(taskId))
+        repository.appendMessage(taskId, retryMsg)
         // isLoading must be raised here the way every other turn-starting path does it —
         // otherwise the UI looks idle for the whole retry round-trip, the composer re-opens,
         // and a user message sent in that window supersedes the retry.
@@ -424,7 +385,7 @@ class TransitionViewModel(
             if (task.id != taskId) return@agentLaunch
             val phase = task.state.name
             val triggerMsg = ChatMessage(role = "user", content = trigger, phase = phase, type = MessageType.AUTO_TRIGGER)
-            messageDao.insert(triggerMsg.toEntity(taskId))
+            repository.appendMessage(taskId, triggerMsg)
             updateState { it.copy(messages = it.messages + triggerMsg) }
             val context = buildContextMessages(task)
             streamResponse(
@@ -661,23 +622,11 @@ class TransitionViewModel(
 
     private suspend fun saveInvariants(taskId: String, parsed: List<ParsedInvariant>, phase: String) {
         parsed.forEach { inv ->
-            invariantDao.upsert(
-                InvariantEntity(
-                    taskId       = taskId,
-                    key          = inv.key,
-                    description  = inv.description,
-                    forbidden    = inv.forbiddenRaw,
-                    required     = inv.requiredRaw,
-                    addedInPhase = phase
-                )
-            )
-            // Match the DAO's IGNORE-on-conflict: invariants are immutable once recorded.
-            // Replacing the in-memory copy let a re-emitted tag without FORBIDDEN= silently
-            // disable an existing keyword check for the rest of the session, while the DB row
-            // — the one that survives a restart — kept the original definition.
-            updateState { s ->
-                if (s.invariants.any { it.key == inv.key }) s
-                else s.copy(invariants = s.invariants + inv.toInvariant())
+            // The in-memory copy follows what was actually stored. Replacing it unconditionally
+            // let a re-emitted tag without FORBIDDEN= silently disable an existing keyword check
+            // for the session, while the row that survives a restart kept the original.
+            if (repository.addInvariantIfAbsent(taskId, inv, phase)) {
+                updateState { it.copy(invariants = it.invariants + inv.toInvariant()) }
             }
         }
     }
@@ -711,8 +660,7 @@ class TransitionViewModel(
                 // would resurrect rows for a task that no longer exists.
                 if (uiState.value.task?.id != taskId) return@launch
 
-                newProfile.forEach { (k, v) -> profileFactDao.upsert(ProfileFactEntity(taskId, k, v)) }
-                newWorking.forEach { (k, v) -> workingFactDao.upsert(WorkingFactEntity(taskId, k, v)) }
+                repository.saveFacts(taskId, newProfile, newWorking)
                 updateState { current ->
                     current.copy(
                         profileFields = if (newProfile.isNotEmpty()) current.profileFields + newProfile else current.profileFields,
@@ -890,7 +838,7 @@ class TransitionViewModel(
                 inputTokens  = inputTokens,
                 outputTokens = outputTokens
             )
-            messageDao.insert(msg.toEntity(taskId))
+            repository.appendMessage(taskId, msg)
             val completedLog = callLog.copy(
                 rawResponse  = accumulated,
                 inputTokens  = inputTokens,
@@ -927,7 +875,7 @@ class TransitionViewModel(
         updateState { it.copy(streamingText = "", isLoading = false, isArbiterChecking = false) }
     }
 
-    fun resetTask(context: Context? = null) {
+    fun resetTask() {
         val taskId = uiState.value.task?.id ?: return
         cancelAgentWork()
         // Clear observable state first: every "is this task still alive?" guard reads uiState,
@@ -935,20 +883,12 @@ class TransitionViewModel(
         // old task and write rows into the tables being emptied.
         updateState { TransitionUiState() }
         safeLaunch {
-            messageDao.deleteByTask(taskId)
-            workingFactDao.deleteAll(taskId)
-            profileFactDao.deleteAll(taskId)
-            invariantDao.deleteAll(taskId)
-            taskDao.delete(taskId)
-            withContext(Dispatchers.IO) {
-                context?.cacheDir?.listFiles()
-                    ?.filter { it.name.startsWith("llm_log_") && it.extension == "txt" }
-                    ?.forEach { it.delete() }
-            }
+            repository.clear(taskId)
+            logSharer.clearExports()
         }
     }
 
-    fun shareLog(context: Context) {
+    fun shareLog() {
         val logs = uiState.value.callLogs
         if (logs.isEmpty()) {
             updateState { it.copy(error = "Нет вызовов для экспорта") }
@@ -956,20 +896,7 @@ class TransitionViewModel(
         }
         safeLaunch {
             try {
-                // Formatting concatenates every prompt and response in the session and then
-                // writes them to disk — off the main thread.
-                val uri: Uri = withContext(Dispatchers.IO) {
-                    val file = java.io.File(context.cacheDir, LogExporter.fileName())
-                    file.writeText(LogExporter.format(logs))
-                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                }
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "LLM Log — ${logs.size} вызовов")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(intent, "Отправить лог"))
+                logSharer.share(logs)
             } catch (e: Exception) {
                 updateState { it.copy(error = "Ошибка экспорта: ${e.message}") }
             }

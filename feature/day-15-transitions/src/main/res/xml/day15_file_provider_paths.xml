@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- LLM call logs exported by the Day 15 Transition Agent. -->
+    <cache-path name="day15_llm_logs" path="." />
+</paths>
