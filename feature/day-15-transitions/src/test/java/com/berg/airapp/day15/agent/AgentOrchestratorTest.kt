@@ -270,6 +270,68 @@ class AgentOrchestratorTest {
     // ── Observability ─────────────────────────────────────────────────
 
     /**
+     * Only one of this module's call sites streams. The other two — the Arbiter and the memory
+     * extractor's pair — went through a collector that kept [StreamChunk.Text] and dropped
+     * [StreamChunk.Usage], so the log recorded them as free.
+     */
+    @Test
+    fun `a call that does not stream still reports what it cost`() = agentTest(
+        reply("План.", plan("раз")),
+        reply("", submitPlan)
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        val arbiter = callLogs.snapshot().single { it.phase == "ARBITER" }
+        assertEquals(FakeLlmClient.STRUCTURED_IN, arbiter.inputTokens)
+        assertEquals(FakeLlmClient.STRUCTURED_OUT, arbiter.outputTokens)
+    }
+
+    /**
+     * The extractor's two calls per user turn reached the API and never reached the log, so an
+     * export under-reported by two real requests on every turn. Temporary, like the calls
+     * themselves — both go away when the extractor is replaced by a tool.
+     */
+    @Test
+    fun `both memory extractions appear in the log`() = agentTest(
+        reply("Готов помочь.")
+    ) { agent, _ ->
+        agent.startTask("привет")
+        advanceUntilIdle()
+
+        val memory = callLogs.snapshot().filter { it.phase == "MEMORY" }
+        assertEquals("two per user turn — profile and working context", 2, memory.size)
+        assertTrue("and each with the tokens it really cost",
+            memory.all { it.inputTokens == FakeLlmClient.COMPLETE_IN })
+        assertTrue("the conversation the extractor was shown is kept for the post-mortem",
+            memory.all { it.messages.single().content.contains("привет") })
+    }
+
+    /**
+     * The headline of stage 0: a single "привет" is three API calls, and the screen used to show
+     * the cost of one. The total is summed from the call log because the two it missed produce
+     * no chat bubble — no amount of summing [messages] could ever have found them.
+     */
+    @Test
+    fun `the session total counts every call, not only the ones with a bubble`() = agentTest(
+        reply("Готов помочь.")
+    ) { agent, _ ->
+        agent.startTask("привет")
+        advanceUntilIdle()
+
+        val logged = callLogs.snapshot()
+        assertEquals("one streamed turn plus two extractions", 3, logged.size)
+        assertEquals(logged.size, store.value.callCount)
+        assertEquals(logged.sumOf { it.inputTokens }, store.value.inputTokens)
+        assertEquals(logged.sumOf { it.outputTokens }, store.value.outputTokens)
+        assertTrue(
+            "and the old way of counting really did under-report",
+            store.value.messages.sumOf { it.inputTokens } < store.value.inputTokens
+        )
+    }
+
+    /**
      * The signal no longer travels inside the response text, so an export that only showed the
      * prose would no longer say why the task moved.
      */

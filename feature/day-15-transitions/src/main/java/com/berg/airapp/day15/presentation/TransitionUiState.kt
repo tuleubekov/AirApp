@@ -52,5 +52,14 @@ data class TransitionUiState(
     val conflictBanners: List<InvariantConflict> = emptyList(),
     /** How many LLM calls have been recorded. The transcripts live in CallLogRecorder. */
     val callCount: Int = 0,
+    /**
+     * What the session has cost, over every recorded call.
+     *
+     * Summed by [com.berg.airapp.day15.agent.CallLogRecorder], not from [messages]: the Arbiter
+     * and the memory extractor produce no chat bubble, so a total taken from the messages was
+     * incapable of counting them and reported roughly half of the real spend.
+     */
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
     val error: String? = null
 )

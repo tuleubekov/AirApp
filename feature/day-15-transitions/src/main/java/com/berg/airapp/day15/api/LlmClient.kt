@@ -6,6 +6,22 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
 
 /**
+ * A non-streaming answer, and what it cost.
+ *
+ * The usage travels with the text because it used to travel nowhere: the collector behind
+ * [LlmClient.complete] and [LlmClient.structured] kept only [StreamChunk.Text] and dropped
+ * [StreamChunk.Usage] on the floor. Every call that does not stream — the Arbiter, and the two
+ * memory extractions per user turn — therefore reported zero tokens to the call log, and the
+ * screen's token badge, which sums the chat bubbles, could not see them at all. Roughly half of
+ * what a session actually spent was invisible to the app that spent it.
+ */
+data class LlmResponse(
+    val text: String,
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0
+)
+
+/**
  * The model, as the agent sees it.
  *
  * An interface only so the agent loop can be exercised without a network: [TransitionApi] is a
@@ -33,7 +49,7 @@ interface LlmClient {
         systemPrompt: String,
         userMessage: String,
         maxTokens: Int = 512
-    ): String
+    ): LlmResponse
 
     /**
      * A single call whose answer is constrained to [schema], returned as raw JSON.
@@ -47,5 +63,5 @@ interface LlmClient {
         schema: JsonObject,
         maxTokens: Int = 512,
         temperature: Double? = null
-    ): String
+    ): LlmResponse
 }

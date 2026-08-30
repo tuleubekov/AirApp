@@ -1,6 +1,7 @@
 package com.berg.airapp.day15.agent
 
 import com.berg.airapp.day15.api.LlmClient
+import com.berg.airapp.day15.api.LlmResponse
 import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.dto.MessageDto
 import com.berg.airapp.day15.api.dto.ToolDto
@@ -48,6 +49,21 @@ fun replyThenFails(text: String, vararg calls: Pair<String, String>) =
  * not a guard in [com.berg.airapp.day15.domain.TaskMachine] — be what stops it.
  */
 class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
+
+    /**
+     * Usage the fake reports, distinct per call kind.
+     *
+     * Distinct on purpose: the bug stage 0 fixes was that two of these three paths reported
+     * nothing, and identical numbers would let a total that counted the wrong calls still pass.
+     */
+    companion object {
+        const val STREAM_IN = 10
+        const val STREAM_OUT = 20
+        const val COMPLETE_IN = 7
+        const val COMPLETE_OUT = 3
+        const val STRUCTURED_IN = 5
+        const val STRUCTURED_OUT = 2
+    }
 
     /** Every (system, messages) pair the agent sent, in order. */
     val calls = mutableListOf<Pair<String, List<MessageDto>>>()
@@ -101,14 +117,15 @@ class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
                     else blockedCalls += name
                 }
                 reply.failsWith?.let { throw java.io.IOException(it) }
-                emit(StreamChunk.Usage(inputTokens = 10, outputTokens = 20))
+                emit(StreamChunk.Usage(inputTokens = STREAM_IN, outputTokens = STREAM_OUT))
             } finally {
                 open--
             }
         }
     }
 
-    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int) = completion
+    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int) =
+        LlmResponse(completion, COMPLETE_IN, COMPLETE_OUT)
 
     override suspend fun structured(
         systemPrompt: String,
@@ -116,10 +133,10 @@ class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
         schema: JsonObject,
         maxTokens: Int,
         temperature: Double?
-    ): String {
+    ): LlmResponse {
         structuredCalls += systemPrompt
         structuredTemperature = temperature
-        return verdict
+        return LlmResponse(verdict, STRUCTURED_IN, STRUCTURED_OUT)
     }
 }
 

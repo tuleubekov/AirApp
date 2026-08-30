@@ -131,8 +131,8 @@ class TransitionApi(
         val input = StringBuilder()
     }
 
-    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): String =
-        collectText(systemPrompt, userMessage, maxTokens, schema = null)
+    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): LlmResponse =
+        collectResponse(systemPrompt, userMessage, maxTokens, schema = null)
 
     override suspend fun structured(
         systemPrompt: String,
@@ -140,22 +140,42 @@ class TransitionApi(
         schema: JsonObject,
         maxTokens: Int,
         temperature: Double?
-    ): String = collectText(systemPrompt, userMessage, maxTokens, schema, temperature)
+    ): LlmResponse = collectResponse(systemPrompt, userMessage, maxTokens, schema, temperature)
 
-    private suspend fun collectText(
+    /**
+     * Collects a non-streamed answer — the prose **and** the usage.
+     *
+     * The `when` is exhaustive on purpose. Its previous form was `if (it is StreamChunk.Text)`,
+     * which silently discarded [StreamChunk.Usage]: these calls are billed like any other and
+     * were reported as free. Spelling every branch out means the next chunk type added to the
+     * protocol has to be decided here rather than dropped by omission.
+     */
+    private suspend fun collectResponse(
         systemPrompt: String,
         userMessage: String,
         maxTokens: Int,
         schema: JsonObject?,
         temperature: Double? = null
-    ): String {
-        val result = StringBuilder()
+    ): LlmResponse {
+        val text = StringBuilder()
+        var inputTokens = 0
+        var outputTokens = 0
         stream(
             systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens,
             tools = emptyList(), schema = schema, temperature = temperature
         )
-            .onEach { if (it is StreamChunk.Text) result.append(it.value) }
+            .onEach { chunk ->
+                when (chunk) {
+                    is StreamChunk.Text  -> text.append(chunk.value)
+                    is StreamChunk.Usage -> {
+                        inputTokens  = chunk.inputTokens
+                        outputTokens = chunk.outputTokens
+                    }
+                    // No tools are offered on this path, so the API cannot send one back.
+                    is StreamChunk.ToolCall -> Unit
+                }
+            }
             .collect()
-        return result.toString()
+        return LlmResponse(text.toString(), inputTokens, outputTokens)
     }
 }

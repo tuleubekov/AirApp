@@ -104,8 +104,10 @@ fun TransitionScreen(
     val visibleMessages = remember(state.messages) {
         state.messages.filter { it.type != MessageType.AUTO_TRIGGER }
     }
-    val totalInput  = remember(state.messages) { state.messages.sumOf { it.inputTokens } }
-    val totalOutput = remember(state.messages) { state.messages.sumOf { it.outputTokens } }
+    // From the call log, not from the bubbles: summing `messages` counted only the streamed
+    // conversational turns and silently omitted the Arbiter and both memory extractions.
+    val totalInput  = state.inputTokens
+    val totalOutput = state.outputTokens
 
     ErrorSnackbarEffect(state.error, snackbarHostState, viewModel::dismissError)
 

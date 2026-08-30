@@ -2,6 +2,7 @@ package com.berg.airapp.day15.agent
 
 import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.LlmClient
+import com.berg.airapp.day15.api.LlmResponse
 import com.berg.airapp.day15.api.dto.MessageDto
 import com.berg.airapp.day15.api.dto.ToolDto
 import com.berg.airapp.day15.data.TaskRepository
@@ -28,6 +29,7 @@ import com.berg.airapp.day15.domain.TransitionDecision
 import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.Verdict
 import com.berg.airapp.day15.domain.prompt.TransitionPrompts
+import com.berg.airapp.day15.memory.ExtractionCall
 import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.presentation.TransitionStore
 import com.berg.airapp.day15.presentation.TransitionUiState
@@ -258,9 +260,8 @@ class AgentOrchestrator(
                 it.copy(
                     streamingText = "",
                     isLoading     = false,
-                    error         = it.error ?: reason,
-                    callCount     = callLogs.count
-                )
+                    error         = it.error ?: reason
+                ).withCallStats()
             }
             return
         }
@@ -290,11 +291,10 @@ class AgentOrchestrator(
         store.update {
             it.copy(
                 messages      = answer?.let { msg -> it.messages + msg } ?: it.messages,
-                callCount     = callLogs.count,
                 streamingText = "",
                 isLoading     = false,
                 isSettling    = true
-            )
+            ).withCallStats()
         }
 
         try {
@@ -592,18 +592,22 @@ class AgentOrchestrator(
                 messages     = ARBITER_STUB.toLogged()
             )
 
-            val result  = askArbiter(system)
-            val raw     = result.getOrDefault("")
-            val verdict = result.fold(
-                onSuccess = ::readVerdict,
+            val result   = askArbiter(system)
+            val answer   = result.getOrNull()
+            val verdict  = result.fold(
+                onSuccess = { readVerdict(it.text) },
                 onFailure = { ArbiterVerdict.Unavailable(it.errorMessage()) }
             )
 
+            // The tokens go in even on a failure: a call that broke was still sent and billed,
+            // and a log entry claiming it was free is the kind of zero that hides a whole phase.
             callLogs.record(log.copy(
-                rawResponse = raw,
-                error       = (verdict as? ArbiterVerdict.Unavailable)?.cause.orEmpty()
+                rawResponse  = answer?.text.orEmpty(),
+                inputTokens  = answer?.inputTokens ?: 0,
+                outputTokens = answer?.outputTokens ?: 0,
+                error        = (verdict as? ArbiterVerdict.Unavailable)?.cause.orEmpty()
             ))
-            store.update { it.copy(callCount = callLogs.count) }
+            store.update { it.withCallStats() }
 
             // Re-read: the plan may have been refined while the Arbiter was thinking, and the
             // task may have been reset. Never write back the pre-call snapshot.
@@ -649,7 +653,7 @@ class AgentOrchestrator(
      * Returns a [Result] rather than a bare String: a swallowed error used to read back as an
      * empty response, which parsed as "no verdict" and was reported as a plan-quality rejection.
      */
-    private suspend fun askArbiter(system: String): Result<String> = try {
+    private suspend fun askArbiter(system: String): Result<LlmResponse> = try {
         Result.success(
             api.structured(
                 systemPrompt = system,
@@ -696,10 +700,15 @@ class AgentOrchestrator(
                 val messages = store.value.messages.filter { it.phase == phase }.map { it.toApiDto() }
                 if (messages.isEmpty()) return@launch
 
+                // Stage 0, and deliberately temporary: these two calls are deleted in stage 1
+                // together with the extractor itself. Until then they are recorded, because an
+                // export that omits two real API calls per user turn is what made the module's
+                // own numbers disagree with the bill by roughly a factor of two.
                 val (newProfile, newWorking) = extractor.updateFromChat(
                     messages       = messages,
                     currentProfile = store.value.profileFields,
-                    currentWorking = store.value.workingFacts
+                    currentWorking = store.value.workingFacts,
+                    onCall         = ::recordExtraction
                 )
 
                 // The task may have been reset while the extractor was running — writing now would
@@ -722,6 +731,28 @@ class AgentOrchestrator(
                 store.update { it.copy(isExtracting = false) }
             }
         }
+    }
+
+    /**
+     * Logs one memory-extraction request. Temporary — removed with the extractor in stage 1.
+     *
+     * Phase "MEMORY" rather than the conversation's own phase: these calls are not part of the
+     * dialogue, and a test asking the log for "the PLANNING call" must not find one of these.
+     */
+    private fun recordExtraction(call: ExtractionCall) {
+        callLogs.record(
+            LlmCallLog(
+                index        = callLogs.nextIndex(),
+                phase        = "MEMORY",
+                maxTokens    = InvariantExtractor.MAX_TOKENS,
+                systemPrompt = call.systemPrompt,
+                messages     = listOf(LoggedMessage("user", call.userMessage)),
+                rawResponse  = call.response.text,
+                inputTokens  = call.response.inputTokens,
+                outputTokens = call.response.outputTokens
+            )
+        )
+        store.update { it.withCallStats() }
     }
 
     // ── Prompt and context ────────────────────────────────────────────
@@ -794,6 +825,20 @@ class AgentOrchestrator(
         repository.appendMessage(taskId, msg)
         store.update { it.copy(messages = it.messages + msg) }
     }
+
+    /**
+     * Publishes the recorder's running totals into the state.
+     *
+     * One helper rather than three `callCount = callLogs.count` lines, because the count was
+     * never the whole story: the screen also shows what the session cost, and it used to compute
+     * that by summing the chat bubbles — which structurally cannot see the Arbiter or the
+     * extractor. Recording a call and publishing its cost now happen in the same breath.
+     */
+    private fun TransitionUiState.withCallStats() = copy(
+        callCount    = callLogs.count,
+        inputTokens  = callLogs.inputTokens,
+        outputTokens = callLogs.outputTokens
+    )
 
     /** The call log keeps its own value type, so it does not depend on the transport DTO. */
     private fun List<MessageDto>.toLogged() = map { LoggedMessage(it.role, it.content) }

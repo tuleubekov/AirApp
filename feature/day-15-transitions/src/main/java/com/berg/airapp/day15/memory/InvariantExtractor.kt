@@ -1,11 +1,28 @@
 package com.berg.airapp.day15.memory
 
 import com.berg.airapp.day15.api.LlmClient
+import com.berg.airapp.day15.api.LlmResponse
 import com.berg.airapp.day15.api.dto.MessageDto
+
+/**
+ * One extraction request, as it was actually sent and answered.
+ *
+ * Exists so the caller can record a call the call log never knew about — these two requests
+ * bypassed `streamResponse`, so an exported log under-reported by two real API calls on every
+ * user turn. Stage 0 of the token work: it makes the spend visible before stage 1 removes it.
+ */
+data class ExtractionCall(
+    val systemPrompt: String,
+    val userMessage: String,
+    val response: LlmResponse
+)
 
 class InvariantExtractor(private val api: LlmClient) {
 
     companion object {
+        /** Both extractions share one budget; the call log needs it to describe the call. */
+        const val MAX_TOKENS = 256
+
         private const val PROFILE_EXTRACTOR = """Ты извлекаешь факты о ПОЛЬЗОВАТЕЛЕ из диалога.
 Сохраняй только постоянные личные данные: стиль общения, язык, экспертиза, роль, общие предпочтения.
 НЕ сохраняй: специфику конкретной задачи, временные данные.
@@ -19,20 +36,30 @@ class InvariantExtractor(private val api: LlmClient) {
 Только JSON, без пояснений."""
     }
 
+    /**
+     * [onCall] fires as each request comes back, before the next one is sent.
+     *
+     * Per-call rather than once at the end on purpose: the two requests run in sequence, and if
+     * the second throws, the first was still sent and still billed. Reporting them together would
+     * lose it — which is the exact class of under-reporting stage 0 exists to end.
+     */
     suspend fun updateFromChat(
         messages: List<MessageDto>,
         currentProfile: Map<String, String>,
-        currentWorking: Map<String, String>
+        currentWorking: Map<String, String>,
+        onCall: (ExtractionCall) -> Unit = {}
     ): Pair<Map<String, String>, Map<String, String>> {
         val conversation = formatConversation(messages)
 
         val profilePrompt = "Текущий профиль: ${currentProfile.toJsonString()}\n\nДиалог:\n$conversation\n\nОбнови профиль."
-        val newProfile = parseJsonMap(api.complete(PROFILE_EXTRACTOR, profilePrompt, maxTokens = 256))
+        val profileAnswer = api.complete(PROFILE_EXTRACTOR, profilePrompt, MAX_TOKENS)
+        onCall(ExtractionCall(PROFILE_EXTRACTOR, profilePrompt, profileAnswer))
 
         val workingPrompt = "Текущий контекст: ${currentWorking.toJsonString()}\n\nДиалог:\n$conversation\n\nОбнови контекст задачи."
-        val newWorking = parseJsonMap(api.complete(WORKING_EXTRACTOR, workingPrompt, maxTokens = 256))
+        val workingAnswer = api.complete(WORKING_EXTRACTOR, workingPrompt, MAX_TOKENS)
+        onCall(ExtractionCall(WORKING_EXTRACTOR, workingPrompt, workingAnswer))
 
-        return newProfile to newWorking
+        return parseJsonMap(profileAnswer.text) to parseJsonMap(workingAnswer.text)
     }
 
     private fun Map<String, String>.toJsonString(): String =

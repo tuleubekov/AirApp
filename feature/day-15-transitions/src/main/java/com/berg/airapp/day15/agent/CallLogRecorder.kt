@@ -29,4 +29,15 @@ class CallLogRecorder {
     fun clear() = logs.clear()
 
     val count: Int get() = logs.size
+
+    /**
+     * What this session has cost, over **every** recorded call.
+     *
+     * Lives here rather than being summed from the chat messages, which is where the screen used
+     * to get it: the Arbiter and the memory extractor produce no message, so a total taken from
+     * the bubbles was structurally incapable of seeing them.
+     */
+    val inputTokens: Int get() = logs.sumOf { it.inputTokens }
+
+    val outputTokens: Int get() = logs.sumOf { it.outputTokens }
 }

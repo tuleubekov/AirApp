@@ -59,11 +59,21 @@ object LogExporter {
     fun format(logs: List<LlmCallLog>): String = buildString {
         appendLine("# LLM CALL LOG")
         appendLine("# Вызовов: ${logs.size}  |  Сгенерировано: ${timeFmt.format(Date())}")
+        // The totals are the point of the export now, not a footnote: this file is what a
+        // before/after measurement is read from, and a number the reader has to add up by hand
+        // is a number they will get wrong.
+        appendLine("# Токенов: 📥${logs.sumOf { it.inputTokens }}  📤${logs.sumOf { it.outputTokens }}")
         appendLine()
 
         logs.forEach { log ->
             appendLine("════════════════════════════════════════")
-            appendLine("ВЫЗОВ #${log.index}  |  ${log.phase}  |  ${timeFmt.format(Date(log.timestampMs))}  |  max_tokens=${log.maxTokens}")
+            // Usage lives in the header, not next to the response: a call that failed or came
+            // back empty was still billed, and printing it only alongside a non-empty response
+            // hid exactly the calls worth post-morteming.
+            appendLine(
+                "ВЫЗОВ #${log.index}  |  ${log.phase}  |  ${timeFmt.format(Date(log.timestampMs))}  |  " +
+                "max_tokens=${log.maxTokens}  |  📥${log.inputTokens} 📤${log.outputTokens}"
+            )
             appendLine("════════════════════════════════════════")
             appendLine()
 
@@ -86,7 +96,7 @@ object LogExporter {
             }
 
             if (log.rawResponse.isNotEmpty()) {
-                appendLine("← OUT: RESPONSE (raw)  📥${log.inputTokens} 📤${log.outputTokens}")
+                appendLine("← OUT: RESPONSE (raw)")
                 appendLine("─".repeat(40))
                 appendLine(log.rawResponse)
                 appendLine()
