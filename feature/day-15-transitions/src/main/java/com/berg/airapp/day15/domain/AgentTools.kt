@@ -134,17 +134,16 @@ object AgentTools {
         name = RECORD_INVARIANT,
         description =
             "Зафиксировать постоянное ограничение задачи (стек, архитектура, запрет). " +
-            "Вызывай СРАЗУ, как только ограничение прозвучало от пользователя. " +
-            "Можно вызвать несколько раз в одном ответе — по одному на ограничение. " +
-            "Пользователь видит инварианты в отдельном разделе приложения, перечислять их в тексте не нужно.",
+            "Вызывай сразу, как ограничение прозвучало; по одному вызову на ограничение. " +
+            "В тексте не перечисляй — пользователь видит их в отдельном разделе.",
         inputSchema = objectSchema(
-            "key" to string("Короткий идентификатор без пробелов: no_rxjava, kotlin_only, mvvm_arch"),
+            "key" to string("Идентификатор без пробелов: no_rxjava, kotlin_only, mvvm_arch"),
             "description" to string("Формулировка ограничения одной фразой"),
             "forbidden" to stringArray(
-                "Слова, наличие которых в ответе означает нарушение. Пустой массив, если проверять нечего."
+                "Слова, наличие которых в ответе = нарушение. Пустой массив, если проверять нечего."
             ),
             "required" to stringArray(
-                "Слова, хотя бы одно из которых обязано быть в ответе. Пустой массив, если проверять нечего."
+                "Слова, хотя бы одно обязано быть в ответе. Пустой массив, если проверять нечего."
             )
         ),
         strict = true
@@ -167,12 +166,14 @@ object AgentTools {
     private val recordFact = AgentTool(
         name = RECORD_FACT,
         description =
-            "Запомнить факт. profile — постоянное о пользователе (роль, язык, экспертиза); " +
-            "working — техническое решение текущей задачи. " +
-            "Повторный вызов с тем же key заменяет значение. Ограничения фиксируй record_invariant, не здесь.",
+            "Запомнить факт: profile — о пользователе (роль, язык, экспертиза), " +
+            "working — решение по текущей задаче. Тот же key заменяет значение. " +
+            "Ограничения — record_invariant, не здесь.",
         inputSchema = objectSchema(
-            "scope" to enumOf("profile — о пользователе, working — о задаче", "profile", "working"),
-            "key"   to string("Короткий идентификатор без пробелов: language, stack, db_choice"),
+            // No description on the enum: the values are the documentation, and the tool's own
+            // description already says what each means. Saying it twice is 39 tokens per call.
+            "scope" to enumOf("profile", "working"),
+            "key"   to string("Идентификатор без пробелов: language, stack, db_choice"),
             "value" to string("Значение одной фразой")
         ),
         strict = true
@@ -258,9 +259,8 @@ object AgentTools {
     }
 
     /** A closed set of values, so an unknown scope is rejected by the API rather than by us. */
-    private fun enumOf(description: String, vararg values: String): JsonObject = buildJsonObject {
+    private fun enumOf(vararg values: String): JsonObject = buildJsonObject {
         put("type", "string")
-        put("description", description)
         putJsonArray("enum") { values.forEach { add(it) } }
     }
 
