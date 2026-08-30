@@ -15,6 +15,17 @@ import com.berg.airapp.day15.domain.TaskState
  */
 object TransitionPrompts {
 
+    /**
+     * The output ceiling per phase.
+     *
+     * A ceiling, not a target — and therefore **not** a cost lever. Lowering EXECUTION's 8192
+     * saves nothing while the model stays under it, and truncates the answer mid-sentence on the
+     * one step where it does not: the tokens are still billed, and the step has to be redone.
+     * What actually shortens an answer is the prompt asking for a shorter one, which is why the
+     * brevity instruction lives in [execution] and this number was left alone.
+     *
+     * The input counterpart is [com.berg.airapp.day15.domain.ContextWindow.budgetFor].
+     */
     fun maxTokensFor(state: TaskState) = when (state) {
         TaskState.PLANNING   -> 4096
         TaskState.EXECUTION  -> 8192
@@ -140,12 +151,15 @@ object TransitionPrompts {
             append("\n## ⚠️ ДОРАБОТКА — замечания валидации:\n")
             append(reworkNote)
             append("\n\nИсправь ТОЛЬКО перечисленное. Все $total шагов уже выполнены — не начинай план заново.\n")
+            append("Отдай только исправления — не пересказывай сделанное раньше.\n")
             append("Когда доработка закончена — просто закончи ответ. На проверку её вернёт приложение.\n")
             append("\nТы НЕ проверяешь работу. Только исправляешь замечания.")
         } else {
             append("""
 
 Выполни шаг "$current".
+Отдай результат шага — без вступления, без пересказа плана и без резюме в конце:
+план пользователь уже видел, прогресс показывает приложение.
 Принятые технические решения фиксируй через record_fact (scope=working).
 По завершении вызови report_step_done.
 Переход к следующему шагу и к проверке выполняет приложение — не запрашивай его сам.

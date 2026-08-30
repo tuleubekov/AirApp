@@ -108,6 +108,47 @@ class TransitionPromptsTest {
         assertFalse(prompt.contains("ИНВАРИАНТЫ"))
     }
 
+    // ── Verbosity ─────────────────────────────────────────────────────
+
+    /**
+     * The executor produced 62% of a run's output tokens — the most expensive thing the module
+     * generates, at five times the price of input — and was the only phase never asked to be
+     * brief. VALIDATION had "не более 300 слов" from the start; EXECUTION had nothing, against a
+     * ceiling of 8192.
+     *
+     * The instruction targets padding, not substance: a step that is code is still code. What it
+     * removes is the preamble, the restatement of the plan and the closing summary — none of
+     * which the user needs, and all of which are re-sent in the window on every later step.
+     */
+    @Test
+    fun `the executor is asked for the step's result and nothing wrapped around it`() {
+        val prompt = TransitionPrompts.execution(
+            emptyMap(), "задача", 1, 3, "шаг", listOf("шаг"), emptyList(), emptyMap(), emptyList(), ""
+        )
+        assertTrue("без вступления", prompt.contains("без вступления"))
+        assertTrue("без пересказа плана", prompt.contains("без пересказа плана"))
+        assertTrue("без резюме", prompt.contains("без резюме"))
+    }
+
+    @Test
+    fun `a rework is asked for the fixes only`() {
+        val prompt = TransitionPrompts.execution(
+            emptyMap(), "задача", 3, 3, "", listOf("шаг"), listOf("шаг"), emptyMap(), emptyList(),
+            "тесты не покрывают шаг 2"
+        )
+        assertTrue(prompt.contains("Отдай только исправления"))
+    }
+
+    /**
+     * `max_tokens` is a ceiling, not a target: the obvious "optimisation" of lowering it saves
+     * nothing under the limit and truncates the answer above it. EXECUTION keeps its headroom;
+     * brevity is asked for in words, above.
+     */
+    @Test
+    fun `the execution budget is left generous on purpose`() {
+        assertEquals(8192, TransitionPrompts.maxTokensFor(TaskState.EXECUTION))
+    }
+
     // ── Rework mode ───────────────────────────────────────────────────
 
     @Test
