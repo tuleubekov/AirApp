@@ -33,7 +33,6 @@ data class TransitionUiState(
      * and a message sent in that window cancelled the pending follow-up.
      */
     val isSettling: Boolean = false,
-    val isExtracting: Boolean = false,
     /** Day 15 Arbiter: true while the Arbiter LLM is evaluating the plan. */
     val isArbiterChecking: Boolean = false,
     /** Set when the Arbiter call failed to reach the API — offers a retry, keeps the plan. */

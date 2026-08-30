@@ -281,7 +281,6 @@ fun TransitionScreen(
             state.task?.let { task ->
                 CompactStatePanel(
                     task           = task,
-                    isExtracting   = state.isExtracting,
                     profileCount   = state.profileFields.size,
                     workingCount   = state.workingFacts.size,
                     invariantCount = state.invariants.size,

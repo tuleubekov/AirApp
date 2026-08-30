@@ -31,6 +31,14 @@ data class AgentTool(
 )
 
 /**
+ * Which of the two memory maps a recorded fact belongs to.
+ *
+ * The model names the scope, but only from a closed set — the same reason the transition tools
+ * do not take a state name. A scope the app does not have is not a thing the protocol can express.
+ */
+enum class FactScope { PROFILE, WORKING }
+
+/**
  * What the model asked the code to do.
  *
  * A closed set, so a request the protocol does not define cannot be constructed — which is the
@@ -39,6 +47,7 @@ data class AgentTool(
  */
 sealed interface ToolInvocation {
     data class RecordInvariant(val invariant: ParsedInvariant) : ToolInvocation
+    data class RecordFact(val scope: FactScope, val key: String, val value: String) : ToolInvocation
     data class ProposePlan(val steps: List<String>) : ToolInvocation
     data object SubmitPlan : ToolInvocation
     data object ReportStepDone : ToolInvocation
@@ -63,6 +72,7 @@ sealed interface ToolInvocation {
 object AgentTools {
 
     const val RECORD_INVARIANT  = "record_invariant"
+    const val RECORD_FACT       = "record_fact"
     const val PROPOSE_PLAN      = "propose_plan"
     const val SUBMIT_PLAN       = "submit_plan"
     const val REPORT_STEP_DONE  = "report_step_done"
@@ -78,10 +88,11 @@ object AgentTools {
      * silently-ignored request into one that cannot be made.
      */
     fun forTask(task: TaskData): List<AgentTool> = when (task.state) {
-        TaskState.PLANNING   -> listOf(recordInvariant, proposePlan, submitPlan)
+        TaskState.PLANNING   -> listOf(recordInvariant, recordFact, proposePlan, submitPlan)
         TaskState.EXECUTION  ->
-            if (task.reworkNote.isBlank()) listOf(reportStepDone, requestReplan)
-            else listOf(requestReplan)
+            if (task.reworkNote.isBlank()) listOf(reportStepDone, recordFact, requestReplan)
+            else listOf(recordFact, requestReplan)
+        // The reviewer records nothing: it reads the work, it does not learn from the user.
         TaskState.VALIDATION -> listOf(requestRework, submitReview)
         TaskState.DONE, TaskState.IDLE -> emptyList()
     }
@@ -95,6 +106,7 @@ object AgentTools {
     fun decode(name: String, inputJson: String): ToolInvocation? = runCatching {
         when (name) {
             RECORD_INVARIANT -> json.decodeFromString<InvariantInput>(inputJson).toInvocation()
+            RECORD_FACT      -> json.decodeFromString<FactInput>(inputJson).toInvocation()
             PROPOSE_PLAN     -> {
                 val steps = json.decodeFromString<PlanInput>(inputJson)
                     .steps.map { it.trim() }.filter { it.isNotEmpty() }
@@ -134,6 +146,34 @@ object AgentTools {
             "required" to stringArray(
                 "Слова, хотя бы одно из которых обязано быть в ответе. Пустой массив, если проверять нечего."
             )
+        ),
+        strict = true
+    )
+
+    /**
+     * What used to be two extra LLM calls per user turn.
+     *
+     * The memory extractor re-read the whole phase transcript twice after every message to work
+     * out what the model already knew while it was writing — 51% of this module's API calls, and
+     * a cost that grew with the square of the conversation because it had no window. The fact now
+     * arrives in the turn that is happening anyway, which is the same move stage 8-B made when it
+     * took the transition signals out of the prose.
+     *
+     * A side effect worth naming: the executor can record during auto-triggered steps. The
+     * extractor was deliberately skipped there — each run cost two calls and an N-step plan is
+     * mostly auto-triggered turns — so the phase that produces the most context was the one
+     * whose decisions were never captured.
+     */
+    private val recordFact = AgentTool(
+        name = RECORD_FACT,
+        description =
+            "Запомнить факт. profile — постоянное о пользователе (роль, язык, экспертиза); " +
+            "working — техническое решение текущей задачи. " +
+            "Повторный вызов с тем же key заменяет значение. Ограничения фиксируй record_invariant, не здесь.",
+        inputSchema = objectSchema(
+            "scope" to enumOf("profile — о пользователе, working — о задаче", "profile", "working"),
+            "key"   to string("Короткий идентификатор без пробелов: language, stack, db_choice"),
+            "value" to string("Значение одной фразой")
         ),
         strict = true
     )
@@ -217,6 +257,13 @@ object AgentTools {
         put("description", description)
     }
 
+    /** A closed set of values, so an unknown scope is rejected by the API rather than by us. */
+    private fun enumOf(description: String, vararg values: String): JsonObject = buildJsonObject {
+        put("type", "string")
+        put("description", description)
+        putJsonArray("enum") { values.forEach { add(it) } }
+    }
+
     private fun stringArray(description: String): JsonObject = buildJsonObject {
         put("type", "array")
         put("description", description)
@@ -254,6 +301,26 @@ object AgentTools {
 
         private fun List<String>.clean() =
             map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+    }
+
+    @Serializable
+    private data class FactInput(
+        val scope: String = "",
+        val key: String = "",
+        val value: String = ""
+    ) {
+        /** Null for an unknown scope or an empty key/value — the caller surfaces it, never drops it. */
+        fun toInvocation(): ToolInvocation? {
+            val parsed = when (scope.trim().lowercase()) {
+                "profile" -> FactScope.PROFILE
+                "working" -> FactScope.WORKING
+                else      -> return null
+            }
+            val slug = key.trim().replace(" ", "_").lowercase()
+            val text = value.trim()
+            if (slug.isBlank() || text.isBlank()) return null
+            return ToolInvocation.RecordFact(parsed, slug, text)
+        }
     }
 
     @Serializable

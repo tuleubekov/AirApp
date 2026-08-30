@@ -131,9 +131,6 @@ class TransitionApi(
         val input = StringBuilder()
     }
 
-    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): LlmResponse =
-        collectResponse(systemPrompt, userMessage, maxTokens, schema = null)
-
     override suspend fun structured(
         systemPrompt: String,
         userMessage: String,
@@ -154,8 +151,8 @@ class TransitionApi(
         systemPrompt: String,
         userMessage: String,
         maxTokens: Int,
-        schema: JsonObject?,
-        temperature: Double? = null
+        schema: JsonObject,
+        temperature: Double?
     ): LlmResponse {
         val text = StringBuilder()
         var inputTokens = 0

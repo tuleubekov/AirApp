@@ -11,6 +11,7 @@ import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.ArbiterProtocol
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
+import com.berg.airapp.day15.domain.FactScope
 import com.berg.airapp.day15.domain.InvariantCheckResult
 import com.berg.airapp.day15.domain.InvariantChecker
 import com.berg.airapp.day15.domain.InvariantConflict
@@ -29,8 +30,6 @@ import com.berg.airapp.day15.domain.TransitionDecision
 import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.Verdict
 import com.berg.airapp.day15.domain.prompt.TransitionPrompts
-import com.berg.airapp.day15.memory.ExtractionCall
-import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.presentation.TransitionStore
 import com.berg.airapp.day15.presentation.TransitionUiState
 import kotlinx.coroutines.CancellationException
@@ -59,7 +58,6 @@ import kotlinx.coroutines.launch
 class AgentOrchestrator(
     private val api: LlmClient,
     private val repository: TaskRepository,
-    private val extractor: InvariantExtractor,
     private val store: TransitionStore,
     private val callLogs: CallLogRecorder,
     parentScope: CoroutineScope
@@ -67,6 +65,16 @@ class AgentOrchestrator(
 
     private companion object {
         const val WINDOW_SIZE = 10
+
+        /**
+         * Ceiling per memory scope.
+         *
+         * Both maps ride along in every system prompt for the rest of the task, and nothing ever
+         * removed a key: under the extractor they grew on their own, one model-invented key per
+         * turn. A tool grows them far more slowly — the model has to mean it — but "slower" is
+         * not a bound, and an unbounded thing in every prompt is what this stage is about.
+         */
+        const val MAX_FACTS_PER_SCOPE = 12
 
         /**
          * The Arbiter needs at least one message — the Claude API rejects an empty list — but
@@ -83,9 +91,6 @@ class AgentOrchestrator(
 
     /** The turn currently being served, so [stop] can interrupt it without killing the consumer. */
     private var running: Job? = null
-
-    /** Memory extraction runs alongside the next turn rather than delaying it. */
-    private var memoryJob: Job? = null
 
     /** Guards against a cancelled Arbiter call clearing the flag of the one that replaced it. */
     private var arbiterGeneration = 0
@@ -150,11 +155,10 @@ class AgentOrchestrator(
         enqueue(Turn.Arbitrate(taskId))
     }
 
-    /** Interrupts the whole pipeline: the running turn, everything queued, and the extractor. */
+    /** Interrupts the whole pipeline: the running turn and everything queued behind it. */
     fun stop() {
         while (turns.tryReceive().isSuccess) { /* drop queued work */ }
         running?.cancel()
-        memoryJob?.cancel()
         store.update { it.copy(streamingText = "", isLoading = false, isSettling = false, isArbiterChecking = false) }
     }
 
@@ -321,9 +325,15 @@ class AgentOrchestrator(
         logIndex: Int,
         autoTriggered: Boolean
     ) {
-        // Invariants and the plan are facts the response carries. Gating them behind the retry
-        // decision meant a planning answer that both stated the plan and tripped a keyword check
-        // lost the plan entirely.
+        // Everything the response *carries* is saved before anything the response *asks for* is
+        // considered: gating this behind the retry decision meant a planning answer that both
+        // stated the plan and tripped a keyword check lost the plan entirely.
+        //
+        // Facts, unlike invariants and plans, are not a planning-only affair — the executor
+        // records the decisions it makes while working, which is precisely what the extractor
+        // could never see, because it was skipped on auto-triggered turns.
+        saveFacts(taskId, calls.filterIsInstance<ToolInvocation.RecordFact>())
+
         if (phase == TaskState.PLANNING.name) {
             saveInvariants(
                 taskId,
@@ -337,11 +347,6 @@ class AgentOrchestrator(
 
         val retryScheduled = enforceInvariants(taskId, text, isRetry, phase, logIndex, autoTriggered)
         if (!retryScheduled) handleCalls(taskId, calls, unreadableCalls)
-
-        // Extract from the phase this response belonged to: handleTags may have just changed the
-        // phase, and the new one has no messages yet. Auto-triggered turns are skipped — they are
-        // the bulk of an N-step plan and each extraction costs two extra LLM calls.
-        if (!autoTriggered) updateMemory(taskId, phase)
     }
 
     // ── Transitions ───────────────────────────────────────────────────
@@ -686,91 +691,65 @@ class AgentOrchestrator(
     // ── Memory ────────────────────────────────────────────────────────
 
     /**
-     * Best-effort enrichment: two extra LLM calls after a user turn.
+     * Applies the facts this response recorded.
      *
-     * Runs outside the turn queue so it does not delay the next turn, but is tracked so Stop and
-     * Reset can interrupt it.
+     * Where two LLM calls used to be. The extractor re-read the phase transcript twice after every
+     * user message to infer what the model had just been told; the model now says so directly, in
+     * the turn it was already taking.
      */
-    private fun updateMemory(taskId: String, phase: String) {
-        memoryJob?.cancel()
-        memoryJob = scope.launch {
-            store.update { it.copy(isExtracting = true) }
-            try {
-                if (store.value.task?.id != taskId) return@launch
-                val messages = store.value.messages.filter { it.phase == phase }.map { it.toApiDto() }
-                if (messages.isEmpty()) return@launch
+    private suspend fun saveFacts(taskId: String, facts: List<ToolInvocation.RecordFact>) {
+        if (facts.isEmpty()) return
+        val current = store.value
+        val profile = current.profileFields.withFacts(facts, FactScope.PROFILE)
+        val working = current.workingFacts.withFacts(facts, FactScope.WORKING)
+        if (profile == current.profileFields && working == current.workingFacts) return
 
-                // Stage 0, and deliberately temporary: these two calls are deleted in stage 1
-                // together with the extractor itself. Until then they are recorded, because an
-                // export that omits two real API calls per user turn is what made the module's
-                // own numbers disagree with the bill by roughly a factor of two.
-                val (newProfile, newWorking) = extractor.updateFromChat(
-                    messages       = messages,
-                    currentProfile = store.value.profileFields,
-                    currentWorking = store.value.workingFacts,
-                    onCall         = ::recordExtraction
-                )
-
-                // The task may have been reset while the extractor was running — writing now would
-                // resurrect rows for a task that no longer exists.
-                if (store.value.task?.id != taskId) return@launch
-
-                repository.saveFacts(taskId, newProfile, newWorking)
-                store.update { current ->
-                    current.copy(
-                        profileFields = if (newProfile.isNotEmpty()) current.profileFields + newProfile else current.profileFields,
-                        workingFacts  = if (newWorking.isNotEmpty()) current.workingFacts + newWorking else current.workingFacts
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Never fatal, and never clobber a more relevant error from the main stream.
-                store.update { s -> s.copy(error = s.error ?: "Память не обновлена: ${e.errorMessage()}") }
-            } finally {
-                store.update { it.copy(isExtracting = false) }
-            }
-        }
+        // The complete sets, not a delta: an evicted key has to leave the table too, or a restart
+        // would bring it back and the map would climb past its own ceiling.
+        repository.saveFacts(taskId, profile, working)
+        store.update { it.copy(profileFields = profile, workingFacts = working) }
     }
 
     /**
-     * Logs one memory-extraction request. Temporary — removed with the extractor in stage 1.
+     * Merges this turn's facts for one scope and keeps the result bounded.
      *
-     * Phase "MEMORY" rather than the conversation's own phase: these calls are not part of the
-     * dialogue, and a test asking the log for "the PLANNING call" must not find one of these.
+     * Re-recording an existing key is always allowed and never counts against the ceiling — that
+     * is how a fact is corrected, and `Map.plus` leaves an existing key where it was, so a
+     * frequently-updated fact cannot outlive newer ones by being refreshed. Only genuinely new
+     * keys can push the map over, and then the oldest go.
      */
-    private fun recordExtraction(call: ExtractionCall) {
-        callLogs.record(
-            LlmCallLog(
-                index        = callLogs.nextIndex(),
-                phase        = "MEMORY",
-                maxTokens    = InvariantExtractor.MAX_TOKENS,
-                systemPrompt = call.systemPrompt,
-                messages     = listOf(LoggedMessage("user", call.userMessage)),
-                rawResponse  = call.response.text,
-                inputTokens  = call.response.inputTokens,
-                outputTokens = call.response.outputTokens
-            )
-        )
-        store.update { it.withCallStats() }
+    private fun Map<String, String>.withFacts(
+        facts: List<ToolInvocation.RecordFact>,
+        scope: FactScope
+    ): Map<String, String> {
+        val update = facts.filter { it.scope == scope }.associate { it.key to it.value }
+        if (update.isEmpty()) return this
+        val merged = this + update
+        return if (merged.size <= MAX_FACTS_PER_SCOPE) merged
+        else merged.entries.drop(merged.size - MAX_FACTS_PER_SCOPE).associate { it.key to it.value }
     }
 
     // ── Prompt and context ────────────────────────────────────────────
 
     private fun buildSystem(task: TaskData): String {
         val s          = store.value
-        val taskDesc   = s.workingFacts["task"]?.takeIf { it.isNotBlank() } ?: task.title
         val invariants = s.invariants
+        // Always the user's own words. This used to read `workingFacts["task"] ?: task.title`,
+        // which was harmless while only the extractor wrote there by accident — but `record_fact`
+        // is a tool the model can aim, and a key named "task" would have silently redefined the
+        // job for EXECUTION and VALIDATION. The Arbiter was never exposed (it takes `task.title`
+        // by signature); now nothing is. A refined description still reaches the executor — as a
+        // working fact under "### Рабочий контекст", where it is visible rather than substituted.
         return when (task.state) {
             TaskState.PLANNING   -> TransitionPrompts.planning(s.profileFields, task.title, invariants)
             TaskState.EXECUTION  -> TransitionPrompts.execution(
-                s.profileFields, taskDesc,
+                s.profileFields, task.title,
                 task.step, task.total, task.current,
                 task.plan, task.done, s.workingFacts,
                 invariants, task.reworkNote
             )
-            TaskState.VALIDATION -> TransitionPrompts.validation(taskDesc, task.plan, task.done, invariants)
-            TaskState.DONE       -> TransitionPrompts.done(taskDesc, invariants)
+            TaskState.VALIDATION -> TransitionPrompts.validation(task.title, task.plan, task.done, invariants)
+            TaskState.DONE       -> TransitionPrompts.done(task.title, invariants)
             TaskState.IDLE       -> ""
         }
     }

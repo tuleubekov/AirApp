@@ -45,12 +45,6 @@ interface LlmClient {
         tools: List<ToolDto> = emptyList()
     ): Flow<StreamChunk>
 
-    suspend fun complete(
-        systemPrompt: String,
-        userMessage: String,
-        maxTokens: Int = 512
-    ): LlmResponse
-
     /**
      * A single call whose answer is constrained to [schema], returned as raw JSON.
      *

@@ -3,7 +3,6 @@ package com.berg.airapp.day15.agent
 import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.TaskState
-import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.presentation.TransitionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,6 +46,9 @@ class AgentOrchestratorTest {
              "required": [${required?.let { "\"$it\"" }.orEmpty()}]}
         """.trimIndent()
 
+    private fun fact(scope: String, key: String, value: String) =
+        AgentTools.RECORD_FACT to """{"scope": "$scope", "key": "$key", "value": "$value"}"""
+
     private val submitPlan   = AgentTools.SUBMIT_PLAN to "{}"
     private val stepDone     = AgentTools.REPORT_STEP_DONE to "{}"
     private val submitReview = AgentTools.SUBMIT_REVIEW to "{}"
@@ -66,7 +68,7 @@ class AgentOrchestratorTest {
         val client = FakeLlmClient(*replies)
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
         val agent = AgentOrchestrator(
-            api = client, repository = repository, extractor = InvariantExtractor(client),
+            api = client, repository = repository,
             store = store, callLogs = callLogs, parentScope = scope
         )
         try {
@@ -142,7 +144,8 @@ class AgentOrchestratorTest {
         confirmPlan(agent)
 
         assertEquals(
-            listOf(AgentTools.RECORD_INVARIANT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN),
+            listOf(AgentTools.RECORD_INVARIANT, AgentTools.RECORD_FACT,
+                   AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN),
             planningTools
         )
         assertTrue("nothing that opens execution is ever handed to the planner",
@@ -289,46 +292,126 @@ class AgentOrchestratorTest {
     }
 
     /**
-     * The extractor's two calls per user turn reached the API and never reached the log, so an
-     * export under-reported by two real requests on every turn. Temporary, like the calls
-     * themselves — both go away when the extractor is replaced by a tool.
-     */
-    @Test
-    fun `both memory extractions appear in the log`() = agentTest(
-        reply("Готов помочь.")
-    ) { agent, _ ->
-        agent.startTask("привет")
-        advanceUntilIdle()
-
-        val memory = callLogs.snapshot().filter { it.phase == "MEMORY" }
-        assertEquals("two per user turn — profile and working context", 2, memory.size)
-        assertTrue("and each with the tokens it really cost",
-            memory.all { it.inputTokens == FakeLlmClient.COMPLETE_IN })
-        assertTrue("the conversation the extractor was shown is kept for the post-mortem",
-            memory.all { it.messages.single().content.contains("привет") })
-    }
-
-    /**
-     * The headline of stage 0: a single "привет" is three API calls, and the screen used to show
-     * the cost of one. The total is summed from the call log because the two it missed produce
-     * no chat bubble — no amount of summing [messages] could ever have found them.
+     * The Arbiter still has no chat bubble, so the totals still cannot come from [messages].
+     * This is what is left of the stage-0 guarantee once the extractor is gone.
      */
     @Test
     fun `the session total counts every call, not only the ones with a bubble`() = agentTest(
-        reply("Готов помочь.")
+        reply("План.", plan("раз")),
+        reply("", submitPlan)
     ) { agent, _ ->
-        agent.startTask("привет")
+        agent.startTask("задача")
         advanceUntilIdle()
+        confirmPlan(agent)
 
         val logged = callLogs.snapshot()
-        assertEquals("one streamed turn plus two extractions", 3, logged.size)
         assertEquals(logged.size, store.value.callCount)
         assertEquals(logged.sumOf { it.inputTokens }, store.value.inputTokens)
         assertEquals(logged.sumOf { it.outputTokens }, store.value.outputTokens)
         assertTrue(
-            "and the old way of counting really did under-report",
+            "summing the bubbles would still miss the Arbiter",
             store.value.messages.sumOf { it.inputTokens } < store.value.inputTokens
         )
+    }
+
+    // ── Memory ────────────────────────────────────────────────────────
+
+    /**
+     * The point of the whole stage: a turn is one request again.
+     *
+     * It used to be three — the answer, then the profile extraction, then the working-context
+     * extraction, each carrying the entire phase transcript.
+     */
+    @Test
+    fun `a user turn costs one API call, not three`() = agentTest(
+        reply("Готов помочь.")
+    ) { agent, _ ->
+        agent.startTask("привет")
+        advanceUntilIdle()
+
+        assertEquals("no extraction rides along any more", 1, callLogs.snapshot().size)
+    }
+
+    @Test
+    fun `a recorded fact lands in the scope the model named`() = agentTest(
+        reply(
+            "Понял.",
+            fact("profile", "language", "русский"),
+            fact("working", "stack", "Kotlin + Room")
+        )
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+
+        assertEquals(mapOf("language" to "русский"), store.value.profileFields)
+        assertEquals(mapOf("stack" to "Kotlin + Room"), store.value.workingFacts)
+        assertEquals("and both reach disk as one complete set",
+            mapOf("stack" to "Kotlin + Room"), repository.workingFacts)
+    }
+
+    /**
+     * The extractor was skipped on auto-triggered turns — each run cost two calls and an N-step
+     * plan is almost entirely auto-triggered — so the phase that generates the most context was
+     * the one whose decisions were never captured. A tool has no such cost to avoid.
+     */
+    @Test
+    fun `the executor records facts on an auto-triggered step`() = agentTest(
+        reply("План готов.", plan("раз", "два")),
+        reply("Отправляю.", submitPlan),
+        reply("Шаг 1 сделан.", fact("working", "db_choice", "Room"), stepDone)
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        assertEquals(TaskState.EXECUTION, task?.state)
+        assertEquals("Room", store.value.workingFacts["db_choice"])
+    }
+
+    /** A fact keyed `task` used to silently redefine the job for EXECUTION and VALIDATION. */
+    @Test
+    fun `a fact cannot rename the task`() = agentTest(
+        reply("План готов.", plan("раз")),
+        reply("Отправляю.", submitPlan),
+        reply("Начал.", fact("working", "task", "совершенно другая задача"))
+    ) { agent, client ->
+        agent.startTask("исходная задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        val executionSystem = client.calls.last().first
+        assertTrue("the executor is told the user's own words",
+            executionSystem.contains("\"исходная задача\""))
+        assertFalse("not the model's substitution",
+            executionSystem.contains("## Задача: \"совершенно другая задача\""))
+    }
+
+    /** Both maps ride along in every system prompt, so neither may grow without a ceiling. */
+    @Test
+    fun `a scope stops growing at its ceiling, evicting the oldest`() = agentTest(
+        reply("Записал.", *(1..15).map { fact("working", "k$it", "v$it") }.toTypedArray())
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+
+        val facts = store.value.workingFacts
+        assertEquals(12, facts.size)
+        assertFalse("the oldest are the ones that go", "k1" in facts)
+        assertTrue("the newest are kept", "k15" in facts)
+    }
+
+    /** Correcting a fact is not growth, and must not cost a slot or a position. */
+    @Test
+    fun `re-recording a key updates it in place`() = agentTest(
+        reply("Записал.", fact("working", "stack", "Java"), fact("working", "db", "SQLite")),
+        reply("Поправил.", fact("working", "stack", "Kotlin"))
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        agent.sendUserMessage("на самом деле Kotlin")
+        advanceUntilIdle()
+
+        assertEquals(mapOf("stack" to "Kotlin", "db" to "SQLite"), store.value.workingFacts)
     }
 
     /**

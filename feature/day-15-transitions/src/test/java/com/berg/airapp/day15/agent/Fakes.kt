@@ -59,8 +59,6 @@ class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
     companion object {
         const val STREAM_IN = 10
         const val STREAM_OUT = 20
-        const val COMPLETE_IN = 7
-        const val COMPLETE_OUT = 3
         const val STRUCTURED_IN = 5
         const val STRUCTURED_OUT = 2
     }
@@ -80,9 +78,6 @@ class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
 
     private var open = 0
     private var next = 0
-
-    /** Answers handed to `complete()` — the memory extractor's two calls per user turn. */
-    var completion: String = "{}"
 
     /** The Arbiter's answer, as the schema-constrained JSON it now comes back as. */
     var verdict: String = """{"approved": true, "reason": ""}"""
@@ -124,9 +119,6 @@ class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
         }
     }
 
-    override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int) =
-        LlmResponse(completion, COMPLETE_IN, COMPLETE_OUT)
-
     override suspend fun structured(
         systemPrompt: String,
         userMessage: String,
@@ -146,6 +138,8 @@ class FakeTaskRepository : TaskRepository {
     val saved = mutableListOf<TaskData>()
     val appended = mutableListOf<ChatMessage>()
     val invariantKeys = mutableSetOf<String>()
+    var profileFacts: Map<String, String> = emptyMap(); private set
+    var workingFacts: Map<String, String> = emptyMap(); private set
     var cleared: String? = null
 
     override suspend fun loadLatest() = snapshot
@@ -155,6 +149,13 @@ class FakeTaskRepository : TaskRepository {
     override suspend fun addInvariantIfAbsent(taskId: String, parsed: ParsedInvariant, phase: String) =
         invariantKeys.add(parsed.key)
     override suspend fun deleteInvariant(taskId: String, key: String) { invariantKeys -= key }
-    override suspend fun saveFacts(taskId: String, profile: Map<String, String>, working: Map<String, String>) = Unit
+    /**
+     * Overwritten, not merged: [TaskRepository.saveFacts] takes the complete set, so a fake that
+     * accumulated would hide the eviction it exists to verify.
+     */
+    override suspend fun saveFacts(taskId: String, profile: Map<String, String>, working: Map<String, String>) {
+        profileFacts = profile
+        workingFacts = working
+    }
     override suspend fun clear(taskId: String) { cleared = taskId }
 }

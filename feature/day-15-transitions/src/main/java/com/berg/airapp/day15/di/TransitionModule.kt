@@ -9,7 +9,6 @@ import com.berg.airapp.day15.db.MIGRATION_1_2
 import com.berg.airapp.day15.db.MIGRATION_2_3
 import com.berg.airapp.day15.db.TransitionDatabase
 import com.berg.airapp.day15.domain.LogSharer
-import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.platform.AndroidLogSharer
 import com.berg.airapp.day15.presentation.TransitionViewModel
 import io.ktor.client.HttpClient
@@ -42,9 +41,8 @@ fun transitionModule(apiKey: String) = module {
     single<LogSharer> { AndroidLogSharer(androidContext()) }
 
     single<LlmClient> { TransitionApi(get<HttpClient>(), get<Json>(), apiKey) }
-    single { InvariantExtractor(get()) }
 
     viewModel {
-        TransitionViewModel(get(), get(), get(), get())
+        TransitionViewModel(get(), get(), get())
     }
 }

@@ -7,7 +7,6 @@ import com.berg.airapp.day15.agent.CallLogRecorder
 import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.domain.LogSharer
-import com.berg.airapp.day15.memory.InvariantExtractor
 import com.berg.airapp.day15.domain.MessageType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -21,7 +20,6 @@ import kotlinx.coroutines.launch
  */
 class TransitionViewModel(
     api: LlmClient,
-    extractor: InvariantExtractor,
     private val repository: TaskRepository,
     private val logSharer: LogSharer
 ) : ViewModel() {
@@ -32,7 +30,7 @@ class TransitionViewModel(
     private val store = TransitionStore()
     private val callLogs = CallLogRecorder()
     private val orchestrator = AgentOrchestrator(
-        api = api, repository = repository, extractor = extractor,
+        api = api, repository = repository,
         store = store, callLogs = callLogs, parentScope = viewModelScope
     )
 

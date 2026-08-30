@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.filter
 @Composable
 internal fun CompactStatePanel(
     task: TaskData,
-    isExtracting: Boolean,
     profileCount: Int,
     workingCount: Int,
     invariantCount: Int,
@@ -124,9 +123,6 @@ internal fun CompactStatePanel(
                     modifier = Modifier.weight(1f),
                     maxLines = 1
                 )
-                if (isExtracting) {
-                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                }
             }
             if (task.reworkNote.isNotBlank()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -136,8 +132,6 @@ internal fun CompactStatePanel(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        } else if (isExtracting) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
 }

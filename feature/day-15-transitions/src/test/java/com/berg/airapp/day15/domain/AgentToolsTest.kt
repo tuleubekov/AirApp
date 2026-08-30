@@ -23,7 +23,7 @@ class AgentToolsTest {
         TaskData(title = "задача", state = state, reworkNote = reworkNote)
 
     private val everyTool = listOf(
-        AgentTools.RECORD_INVARIANT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN,
+        AgentTools.RECORD_INVARIANT, AgentTools.RECORD_FACT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN,
         AgentTools.REPORT_STEP_DONE, AgentTools.REQUEST_REPLAN,
         AgentTools.REQUEST_REWORK, AgentTools.SUBMIT_REVIEW
     )
@@ -37,7 +37,8 @@ class AgentToolsTest {
     fun `the planner is given nothing that moves the task forward on its own`() {
         val planning = namesFor(TaskState.PLANNING)
         assertEquals(
-            listOf(AgentTools.RECORD_INVARIANT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN),
+            listOf(AgentTools.RECORD_INVARIANT, AgentTools.RECORD_FACT,
+                   AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN),
             planning
         )
         // PLANNING → EXECUTION belongs to the Arbiter. Under tags this had to be a rule in
@@ -53,7 +54,10 @@ class AgentToolsTest {
 
         assertTrue(AgentTools.REPORT_STEP_DONE in forward)
         assertFalse("TaskMachine would ignore it; better not to offer it", AgentTools.REPORT_STEP_DONE in rework)
-        assertEquals("the plan can still be declared unworkable", listOf(AgentTools.REQUEST_REPLAN), rework)
+        // record_fact survives the rework: a fix is still work, and the decisions it makes are
+        // worth keeping. Only the step tools go, because a rework has no steps left to walk.
+        assertEquals("the plan can still be declared unworkable",
+            listOf(AgentTools.RECORD_FACT, AgentTools.REQUEST_REPLAN), rework)
     }
 
     @Test
@@ -142,6 +146,30 @@ class AgentToolsTest {
             AgentTools.RECORD_INVARIANT,
             """{"key": "k", "description": "   ", "forbidden": [], "required": []}"""
         ))
+    }
+
+    @Test
+    fun `record_fact is read into the scope the model named`() {
+        val call = AgentTools.decode(
+            AgentTools.RECORD_FACT,
+            """{"scope": "profile", "key": " Preferred Language ", "value": " русский "}"""
+        ) as ToolInvocation.RecordFact
+        assertEquals(FactScope.PROFILE, call.scope)
+        assertEquals("the key is normalised to a slug, as invariant keys are", "preferred_language", call.key)
+        assertEquals("русский", call.value)
+    }
+
+    /**
+     * A scope the app does not have is not "no fact happened" — the caller surfaces the
+     * unreadable call rather than dropping it, which is the rule the whole protocol runs on.
+     */
+    @Test
+    fun `record_fact with an unknown scope or an empty field is unreadable, not ignored`() {
+        listOf(
+            """{"scope": "invariants", "key": "k", "value": "v"}""",
+            """{"scope": "profile", "key": "  ", "value": "v"}""",
+            """{"scope": "profile", "key": "k", "value": ""}"""
+        ).forEach { assertNull(it, AgentTools.decode(AgentTools.RECORD_FACT, it)) }
     }
 
     @Test

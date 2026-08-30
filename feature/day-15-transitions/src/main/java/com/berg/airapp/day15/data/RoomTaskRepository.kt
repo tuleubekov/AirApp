@@ -67,8 +67,17 @@ class RoomTaskRepository(
 
     override suspend fun deleteInvariant(taskId: String, key: String) = invariantDao.delete(taskId, key)
 
-    override suspend fun saveFacts(taskId: String, profile: Map<String, String>, working: Map<String, String>) {
+    override suspend fun saveFacts(
+        taskId: String,
+        profile: Map<String, String>,
+        working: Map<String, String>
+    ) = db.withTransaction {
+        // Clear-then-write, in one transaction: the caller passes the whole set, and an eviction
+        // has to be a deletion on disk too. An interrupted pair of statements must not be able to
+        // leave the table holding neither the old set nor the new one.
+        profileFactDao.deleteAll(taskId)
         profile.forEach { (k, v) -> profileFactDao.upsert(ProfileFactEntity(taskId, k, v)) }
+        workingFactDao.deleteAll(taskId)
         working.forEach { (k, v) -> workingFactDao.upsert(WorkingFactEntity(taskId, k, v)) }
     }
 

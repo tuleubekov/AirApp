@@ -48,6 +48,13 @@ interface TaskRepository {
 
     suspend fun deleteInvariant(taskId: String, key: String)
 
+    /**
+     * Replaces the stored facts with [profile] and [working] — the complete sets, not a delta.
+     *
+     * Upserting a delta was enough while facts only ever accumulated. Now that a scope has a
+     * ceiling, a key evicted from the map has to leave the table with it; otherwise a restart
+     * reloads it and the map comes back over its own limit.
+     */
     suspend fun saveFacts(taskId: String, profile: Map<String, String>, working: Map<String, String>)
 
     /**
