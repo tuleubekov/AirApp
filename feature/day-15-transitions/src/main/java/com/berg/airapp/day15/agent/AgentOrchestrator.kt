@@ -19,6 +19,7 @@ import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.InvariantViolation
 import com.berg.airapp.day15.domain.LlmCallLog
 import com.berg.airapp.day15.domain.LoggedMessage
+import com.berg.airapp.day15.domain.LoggedTool
 import com.berg.airapp.day15.domain.LoggedToolCall
 import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.ParsedInvariant
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 
 /**
  * The agent loop: everything that talks to the model and reacts to what it says.
@@ -85,6 +87,10 @@ class AgentOrchestrator(
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job)
     )
+
+    /** The request's own encoder shape: no pretty-printing, defaults omitted. */
+    private val compactJson = Json
+    private val prettyJson = Json { prettyPrint = true }
 
     private val turns = Channel<Turn>(Channel.UNLIMITED)
 
@@ -203,7 +209,7 @@ class AgentOrchestrator(
             maxTokens       = TransitionPrompts.maxTokensFor(task.state),
             systemPrompt    = system,
             messages        = messages.toLogged(),
-            offeredTools    = tools.map { it.name },
+            offeredTools    = tools.toDto().toLoggedTools(),
             droppedMessages = context.dropped
         )
 
@@ -822,6 +828,22 @@ class AgentOrchestrator(
     /** The catalogue is domain; the wire shape is not. They meet here and nowhere else. */
     private fun List<AgentTool>.toDto() = map {
         ToolDto(name = it.name, description = it.description, inputSchema = it.inputSchema, strict = it.strict)
+    }
+
+    /**
+     * Records the declarations exactly as the request carries them.
+     *
+     * Serialised from [ToolDto] rather than re-rendered from [AgentTool], so the log cannot drift
+     * from the request: whatever the encoder does with a null `strict` or a renamed field, the log
+     * shows the same thing. [compactJson] matches the encoder the HTTP client uses — kotlinx omits
+     * defaults and does not pretty-print — so its length is the size actually sent.
+     */
+    private fun List<ToolDto>.toLoggedTools() = map {
+        LoggedTool(
+            name  = it.name,
+            json  = prettyJson.encodeToString(ToolDto.serializer(), it),
+            chars = compactJson.encodeToString(ToolDto.serializer(), it).length
+        )
     }
 
     /** Map to a valid API MessageDto — role must be "user" or "assistant". */

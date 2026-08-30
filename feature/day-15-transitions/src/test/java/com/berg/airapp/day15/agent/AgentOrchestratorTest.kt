@@ -292,6 +292,50 @@ class AgentOrchestratorTest {
     }
 
     /**
+     * The log used to keep tool *names* and nothing else — which looked complete and hid the
+     * largest thing in the request. Measured against a live key, four declarations were 4 323 of
+     * a 4 952-token call: seven times the system prompt printed in full right above them.
+     */
+    @Test
+    fun `the log keeps the tool declarations, not just their names`() = agentTest(
+        reply("План готов.", plan("раз"))
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+
+        val log = callLogs.snapshot().first { it.phase == TaskState.PLANNING.name }
+        val invariantTool = log.offeredTools.single { it.name == AgentTools.RECORD_INVARIANT }
+        assertTrue("the description the model actually reads",
+            invariantTool.json.contains("Зафиксировать постоянное ограничение"))
+        assertTrue("and the argument schema under it",
+            invariantTool.json.contains("forbidden"))
+        assertTrue("sized by the compact form the request carries", invariantTool.chars > 0)
+        assertTrue(
+            "the pretty form is only for reading, so it is the larger of the two",
+            invariantTool.json.length > invariantTool.chars
+        )
+    }
+
+    /**
+     * The number that would have caught the module's biggest measurement error: what the export
+     * shows, in characters, against what the call was billed.
+     */
+    @Test
+    fun `a call reports how much of it the export can actually show`() = agentTest(
+        reply("План готов.", plan("раз"))
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+
+        val log = callLogs.snapshot().first { it.phase == TaskState.PLANNING.name }
+        assertEquals(
+            log.systemPrompt.length + log.messageChars + log.toolChars,
+            log.visibleChars
+        )
+        assertTrue("and the tools are the bulk of it", log.toolChars > log.systemPrompt.length)
+    }
+
+    /**
      * The Arbiter still has no chat bubble, so the totals still cannot come from [messages].
      * This is what is left of the stage-0 guarantee once the extractor is gone.
      */
@@ -426,7 +470,7 @@ class AgentOrchestratorTest {
         advanceUntilIdle()
 
         val log = callLogs.snapshot().first { it.phase == TaskState.PLANNING.name }
-        assertTrue(AgentTools.PROPOSE_PLAN in log.offeredTools)
+        assertTrue(AgentTools.PROPOSE_PLAN in log.offeredTools.map { it.name })
         assertEquals(AgentTools.PROPOSE_PLAN, log.toolCalls.single().name)
         assertTrue("the raw arguments are kept for the post-mortem",
             log.toolCalls.single().input.contains("раз"))
