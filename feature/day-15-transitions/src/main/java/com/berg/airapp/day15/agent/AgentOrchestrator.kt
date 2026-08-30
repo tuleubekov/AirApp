@@ -11,6 +11,7 @@ import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.ArbiterProtocol
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
+import com.berg.airapp.day15.domain.ContextWindow
 import com.berg.airapp.day15.domain.FactScope
 import com.berg.airapp.day15.domain.InvariantCheckResult
 import com.berg.airapp.day15.domain.InvariantChecker
@@ -64,8 +65,6 @@ class AgentOrchestrator(
 ) {
 
     private companion object {
-        const val WINDOW_SIZE = 10
-
         /**
          * Ceiling per memory scope.
          *
@@ -194,16 +193,18 @@ class AgentOrchestrator(
         if (task.id != taskId) return
         val phase = task.state.name
 
-        val messages = buildContextMessages(task)
+        val context  = buildContextMessages(task)
+        val messages = context.messages
         val system   = buildSystem(task)
         val tools    = AgentTools.forTask(task)
         val log = LlmCallLog(
-            index        = callLogs.nextIndex(),
-            phase        = phase,
-            maxTokens    = TransitionPrompts.maxTokensFor(task.state),
-            systemPrompt = system,
-            messages     = messages.toLogged(),
-            offeredTools = tools.map { it.name }
+            index           = callLogs.nextIndex(),
+            phase           = phase,
+            maxTokens       = TransitionPrompts.maxTokensFor(task.state),
+            systemPrompt    = system,
+            messages        = messages.toLogged(),
+            offeredTools    = tools.map { it.name },
+            droppedMessages = context.dropped
         )
 
         var inputTokens  = 0
@@ -754,21 +755,17 @@ class AgentOrchestrator(
         }
     }
 
-    private fun buildContextMessages(task: TaskData): List<MessageDto> {
-        val all = store.value.messages
-        val window = when (task.state) {
-            TaskState.VALIDATION -> {
-                val execMsgs = all.filter { it.phase == TaskState.EXECUTION.name }.takeLast(WINDOW_SIZE)
-                // Windowed too: across repeated VALIDATION ↔ EXECUTION rounds this list grew
-                // without bound against a 2048-token budget.
-                val valMsgs = all.filter { it.phase == TaskState.VALIDATION.name }.takeLast(WINDOW_SIZE)
-                execMsgs + valMsgs
-            }
-            else -> all.filter { it.phase == task.state.name }.takeLast(WINDOW_SIZE)
-        }
-        val conversation = window.map { it.toApiDto() }.asValidConversation()
+    /** The window as it goes on the wire, plus what the budget had to leave behind. */
+    private data class Context(val messages: List<MessageDto>, val dropped: Int)
+
+    private fun buildContextMessages(task: TaskData): Context {
+        val selection = ContextWindow.select(store.value.messages, task.state)
+        val conversation = selection.messages.map { it.toApiDto() }.asValidConversation()
         // The API rejects an empty messages array; fall back to the task itself.
-        return conversation.ifEmpty { listOf(MessageDto(role = "user", content = task.title)) }
+        return Context(
+            messages = conversation.ifEmpty { listOf(MessageDto(role = "user", content = task.title)) },
+            dropped  = selection.dropped
+        )
     }
 
     /**

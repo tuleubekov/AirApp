@@ -24,6 +24,14 @@ data class LlmCallLog(
     val toolCalls: List<LoggedToolCall> = emptyList(),
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
+    /**
+     * Turns the phase's window budget removed before sending.
+     *
+     * Zero on a normal run — the ceiling is not meant to fire. When it is not zero, the model
+     * answered without seeing part of its own phase, and that is precisely the kind of thing this
+     * module refuses to do quietly.
+     */
+    val droppedMessages: Int = 0,
     val invariantResults: List<InvariantCheckResult> = emptyList(),
     /**
      * Transport/parse failure for this call, if any.
@@ -82,7 +90,10 @@ object LogExporter {
             appendLine(log.systemPrompt)
             appendLine()
 
-            appendLine("→ IN: MESSAGES [${log.messages.size}]")
+            appendLine(
+                "→ IN: MESSAGES [${log.messages.size}]" +
+                    if (log.droppedMessages > 0) "  ⚠️ бюджет окна срезал ещё ${log.droppedMessages}" else ""
+            )
             appendLine("─".repeat(40))
             if (log.messages.isEmpty()) appendLine("(пусто)")
             else log.messages.forEach { msg -> appendLine("[${msg.role}] ${msg.content}") }
