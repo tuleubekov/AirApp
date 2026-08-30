@@ -3,7 +3,10 @@ package com.berg.airapp.day15.agent
 import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.dto.MessageDto
+import com.berg.airapp.day15.api.dto.ToolDto
 import com.berg.airapp.day15.data.TaskRepository
+import com.berg.airapp.day15.domain.AgentTool
+import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.ArbiterProtocol
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
@@ -13,13 +16,14 @@ import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.InvariantViolation
 import com.berg.airapp.day15.domain.LlmCallLog
 import com.berg.airapp.day15.domain.LoggedMessage
+import com.berg.airapp.day15.domain.LoggedToolCall
 import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.ParsedInvariant
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
-import com.berg.airapp.day15.domain.TagParser
 import com.berg.airapp.day15.domain.TaskData
 import com.berg.airapp.day15.domain.TaskMachine
 import com.berg.airapp.day15.domain.TaskState
+import com.berg.airapp.day15.domain.ToolInvocation
 import com.berg.airapp.day15.domain.TransitionDecision
 import com.berg.airapp.day15.domain.TransitionRequest
 import com.berg.airapp.day15.domain.Verdict
@@ -186,29 +190,45 @@ class AgentOrchestrator(
 
         val messages = buildContextMessages(task)
         val system   = buildSystem(task)
+        val tools    = AgentTools.forTask(task)
         val log = LlmCallLog(
             index        = callLogs.nextIndex(),
             phase        = phase,
             maxTokens    = TransitionPrompts.maxTokensFor(task.state),
             systemPrompt = system,
-            messages     = messages.toLogged()
+            messages     = messages.toLogged(),
+            offeredTools = tools.map { it.name }
         )
 
         var inputTokens  = 0
         var outputTokens = 0
         var accumulated  = ""
         var failure: Throwable? = null
+        // Control arrives beside the prose, not inside it. Kept raw for the log, decoded for the
+        // machine — a call the protocol cannot read must still be visible, in both places.
+        val rawCalls = mutableListOf<LoggedToolCall>()
+        val calls = mutableListOf<ToolInvocation>()
+        val unreadableCalls = mutableListOf<String>()
 
         // No cancellation handler here on purpose: cancellation is delivered on resume, i.e.
         // after the caller that cancelled has already set up the next turn's display state.
         // Clearing streamingText/isLoading here would wipe the newer turn's spinner. Every
         // cancel site resets the display itself.
-        api.stream(system, messages, log.maxTokens)
+        api.stream(system, messages, log.maxTokens, tools.toDto())
             .onEach { chunk ->
                 when (chunk) {
                     is StreamChunk.Text -> {
                         accumulated += chunk.value
-                        store.update { it.copy(streamingText = TagParser.stripPartial(accumulated), isLoading = false) }
+                        // Nothing to hold back any more: the prose is only prose, so a partial
+                        // tag can no longer crawl across the bubble. Trimmed for the same reason
+                        // the finished message is — a response opening on a blank line otherwise
+                        // renders with leading gaps that vanish the moment it completes.
+                        store.update { it.copy(streamingText = accumulated.trim(), isLoading = false) }
+                    }
+                    is StreamChunk.ToolCall -> {
+                        rawCalls += LoggedToolCall(chunk.name, chunk.input)
+                        val invocation = AgentTools.decode(chunk.name, chunk.input)
+                        if (invocation != null) calls += invocation else unreadableCalls += chunk.name
                     }
                     is StreamChunk.Usage -> {
                         inputTokens  = chunk.inputTokens
@@ -223,12 +243,17 @@ class AgentOrchestrator(
             .collect {}
 
         val cause = failure
-        if (cause != null || accumulated.isEmpty()) {
+        // A response made entirely of control is still a response: an answer that only calls
+        // `report_step_done` carries the whole turn, and treating it as empty would stop the run.
+        if (cause != null || (accumulated.isEmpty() && rawCalls.isEmpty())) {
             // A failed call is still a call: record it so the export shows what happened. An
             // empty-but-successful stream gets a reason too — it stops the orchestration just as
             // hard, and used to leave a log entry with neither response nor error.
-            val reason = cause?.errorMessage() ?: "Пустой ответ модели — ни одного текстового блока"
-            callLogs.record(log.copy(rawResponse = accumulated, error = reason))
+            val reason = cause?.errorMessage() ?: "Пустой ответ модели — ни текста, ни вызова инструмента"
+            // The calls go in even here: a stream that emitted a signal and then broke is the
+            // single most useful thing this log can show, and it is the only place the signal
+            // survives — the turn is abandoned, so nothing acts on it.
+            callLogs.record(log.copy(rawResponse = accumulated, toolCalls = rawCalls, error = reason))
             store.update {
                 it.copy(
                     streamingText = "",
@@ -240,21 +265,31 @@ class AgentOrchestrator(
             return
         }
 
-        val answer = ChatMessage(
-            role         = "assistant",
-            content      = TagParser.strip(accumulated),
-            phase        = phase,
+        val text = accumulated.trim()
+        // Only a real message gets a bubble; a pure control turn has nothing to show and an empty
+        // one would also enter the context window as a blank assistant turn.
+        val answer = text.takeIf { it.isNotEmpty() }?.let {
+            ChatMessage(
+                role         = "assistant",
+                content      = it,
+                phase        = phase,
+                inputTokens  = inputTokens,
+                outputTokens = outputTokens
+            )
+        }
+        answer?.let { repository.appendMessage(taskId, it) }
+        callLogs.record(log.copy(
+            rawResponse  = accumulated,
+            toolCalls    = rawCalls,
             inputTokens  = inputTokens,
             outputTokens = outputTokens
-        )
-        repository.appendMessage(taskId, answer)
-        callLogs.record(log.copy(rawResponse = accumulated, inputTokens = inputTokens, outputTokens = outputTokens))
+        ))
         // One atomic update: the streaming bubble is cleared in the same frame the finished
         // message appears. Clearing earlier left a window where the answer was in neither
         // streamingText nor messages, and the composer briefly re-opened mid-turn.
         store.update {
             it.copy(
-                messages      = it.messages + answer,
+                messages      = answer?.let { msg -> it.messages + msg } ?: it.messages,
                 callCount     = callLogs.count,
                 streamingText = "",
                 isLoading     = false,
@@ -263,7 +298,7 @@ class AgentOrchestrator(
         }
 
         try {
-            onResponseComplete(taskId, accumulated, phase, isRetry, log.index, autoTriggered)
+            onResponseComplete(taskId, text, calls, unreadableCalls, phase, isRetry, log.index, autoTriggered)
         } finally {
             store.update { it.copy(isSettling = false) }
         }
@@ -278,7 +313,9 @@ class AgentOrchestrator(
      */
     private suspend fun onResponseComplete(
         taskId: String,
-        rawText: String,
+        text: String,
+        calls: List<ToolInvocation>,
+        unreadableCalls: List<String>,
         phase: String,
         isRetry: Boolean,
         logIndex: Int,
@@ -288,13 +325,18 @@ class AgentOrchestrator(
         // decision meant a planning answer that both stated the plan and tripped a keyword check
         // lost the plan entirely.
         if (phase == TaskState.PLANNING.name) {
-            val tags = TagParser.parse(rawText)
-            saveInvariants(taskId, tags.invariants, phase)
-            dispatch(TransitionRequest.PlanCaptured(tags.plan))
+            saveInvariants(
+                taskId,
+                calls.filterIsInstance<ToolInvocation.RecordInvariant>().map { it.invariant },
+                phase
+            )
+            // Last wins: re-proposing is how the planner revises, and the tool says so.
+            calls.filterIsInstance<ToolInvocation.ProposePlan>().lastOrNull()
+                ?.let { dispatch(TransitionRequest.PlanCaptured(it.steps)) }
         }
 
-        val retryScheduled = enforceInvariants(taskId, rawText, isRetry, phase, logIndex, autoTriggered)
-        if (!retryScheduled) handleTags(taskId, rawText)
+        val retryScheduled = enforceInvariants(taskId, text, isRetry, phase, logIndex, autoTriggered)
+        if (!retryScheduled) handleCalls(taskId, calls, unreadableCalls)
 
         // Extract from the phase this response belonged to: handleTags may have just changed the
         // phase, and the new one has no messages yet. Auto-triggered turns are skipped — they are
@@ -358,34 +400,51 @@ class AgentOrchestrator(
         }
     }
 
-    private suspend fun handleTags(taskId: String, rawText: String) {
+    /**
+     * Turns this response's control signals into at most one transition.
+     *
+     * The shape is the same as it was under tags — the machine still decides, refusals are still
+     * visible — but two whole branches are gone. A phase can no longer name a state, so there is
+     * no unknown target to reject; and a signal can no longer hide inside a code fence, so there
+     * is no silently-swallowed tag to report. What is left is the ordering that always mattered.
+     */
+    private suspend fun handleCalls(
+        taskId: String,
+        calls: List<ToolInvocation>,
+        unreadableCalls: List<String>
+    ) {
         val task = store.value.task ?: return
-        val tags = TagParser.parse(rawText)
 
-        // A tag that exists only inside a fence would otherwise be a completely silent no-op:
-        // ignored by the parser and hidden from the chat by TagParser.strip. Say so instead.
-        if (tags.fencedTagIgnored) {
+        // The model did try to signal. Dropping that quietly is exactly what this day exists to
+        // prevent, so an unreadable call is surfaced rather than skipped.
+        unreadableCalls.forEach { name ->
             reject(
                 task.state, task.state,
-                "Служебный тег пришёл внутри блока кода и был проигнорирован. " +
-                "Попросите агента повторить его обычной строкой."
+                "Вызов «$name» пришёл в нечитаемом виде и был проигнорирован. " +
+                "Попросите агента повторить действие."
             )
         }
 
-        // [STEP DONE] → advance the plan.
+        // The only transition a phase can request directly. Which state it leads to is fixed by
+        // the tool, not named by the model — that is the whole point of the phase-scoped surface.
+        val transition = calls.firstOrNull {
+            it is ToolInvocation.RequestReplan || it is ToolInvocation.RequestRework
+        }
+
+        // report_step_done → advance the plan.
         var resumeTrigger: String? = null
-        if (tags.stepDone) {
+        if (calls.any { it is ToolInvocation.ReportStepDone }) {
             when (val decision = TaskMachine.decide(task, TransitionRequest.StepDone)) {
                 is TransitionDecision.Apply -> {
                     val steppedWithinPlan = decision.event == null
-                    if (!steppedWithinPlan || tags.next == null) {
+                    if (!steppedWithinPlan || transition == null) {
                         apply(decision)
                         return
                     }
-                    // A co-emitted [NEXT: X] must not be swallowed — it gets its turn below and is
-                    // either performed or visibly refused. This turn's trigger is held back so the
-                    // two do not both queue a turn, and replayed if the tag is refused: otherwise
-                    // the run went idle mid-plan with the step already advanced.
+                    // A co-emitted transition call must not be swallowed — it gets its turn below
+                    // and is either performed or visibly refused. This turn's trigger is held back
+                    // so the two do not both queue a turn, and replayed if the call is refused:
+                    // otherwise the run went idle mid-plan with the step already advanced.
                     resumeTrigger = decision.trigger
                     apply(decision.copy(trigger = null))
                 }
@@ -399,41 +458,34 @@ class AgentOrchestrator(
 
         val current = store.value.task ?: return
 
-        // [PLAN_SUBMITTED] → the user confirmed → the machine routes it to the Arbiter.
-        if (current.state == TaskState.PLANNING && tags.planSubmitted) {
+        // submit_plan → the user confirmed → the machine routes it to the Arbiter.
+        if (current.state == TaskState.PLANNING && calls.any { it is ToolInvocation.SubmitPlan }) {
             dispatch(TransitionRequest.PlanSubmitted)
             return
         }
 
-        // [VALIDATION_SUBMITTED] → the user confirmed the review.
+        // submit_review → the user confirmed the review.
         // The validation agent knows nothing about DONE — routing is code's job.
-        if (current.state == TaskState.VALIDATION && tags.validationSubmitted) {
+        if (current.state == TaskState.VALIDATION && calls.any { it is ToolInvocation.SubmitReview }) {
             dispatch(TransitionRequest.ValidationSubmitted)
             return
         }
 
-        // [NEXT: X]
-        val next = tags.next
-        if (next != null) {
-            val target = runCatching { TaskState.valueOf(next.target) }.getOrNull()
-            val applied = if (target == null) {
-                // An unknown target used to be dropped silently, which is exactly what this day
-                // exists to prevent.
-                reject(
-                    current.state, current.state,
-                    "Запрошено неизвестное состояние «${next.target}» — переход отклонён."
-                )
-                false
-            } else {
-                dispatch(TransitionRequest.Advance(target, next.reason))
+        if (transition != null) {
+            val applied = when (transition) {
+                is ToolInvocation.RequestReplan ->
+                    dispatch(TransitionRequest.Advance(TaskState.PLANNING, transition.reason))
+                is ToolInvocation.RequestRework ->
+                    dispatch(TransitionRequest.Advance(TaskState.EXECUTION, transition.reason))
+                else -> false
             }
             if (!applied) resumeTrigger?.let { enqueue(Turn.Auto(taskId, it)) }
             return
         }
 
-        // A rework turn closes in code — [STEP DONE] is disabled during rework, so the only other
-        // exit would be a tag the model may never emit. Last, so an explicit [NEXT: X] above wins
-        // and the EXECUTION → PLANNING rollback stays reachable mid-rework.
+        // A rework turn closes in code — the executor is given no tool to close it, because it has
+        // nothing to decide. Last, so an explicit request_replan above wins and the
+        // EXECUTION → PLANNING rollback stays reachable mid-rework.
         dispatch(TransitionRequest.ReworkFinished)
     }
 
@@ -453,7 +505,7 @@ class AgentOrchestrator(
     /** Returns true when a retry turn was queued — the caller must not also advance. */
     private suspend fun enforceInvariants(
         taskId: String,
-        rawText: String,
+        text: String,
         alreadyRetried: Boolean,
         phase: String,
         logIndex: Int,
@@ -466,7 +518,16 @@ class AgentOrchestrator(
         val invariants = store.value.invariants
         if (invariants.isEmpty()) return false
 
-        val violations = InvariantChecker.validate(TagParser.strip(rawText), invariants, phase)
+        // No prose means nothing was produced to check, and an invariant with a `required` keyword
+        // treats the empty string as a violation — so a control-only turn would be sent back to
+        // rewrite an answer it never wrote. The tag protocol had the same hole (a response that
+        // was nothing but [STEP DONE] stripped down to ""), but there it took a degenerate answer;
+        // here a turn that is only a tool call is a shape the protocol deliberately supports.
+        if (text.isBlank()) return false
+
+        // The text is already clean prose — control travels in its own channel now, so there is
+        // nothing to strip before a keyword check.
+        val violations = InvariantChecker.validate(text, invariants, phase)
         val checkResults = invariants.filter { it.hasCodeCheck }.map { inv ->
             val violation = violations.find { it.invariant.key == inv.key }
             InvariantCheckResult(key = inv.key, pass = violation == null, reason = violation?.reason ?: "")
@@ -736,6 +797,11 @@ class AgentOrchestrator(
 
     /** The call log keeps its own value type, so it does not depend on the transport DTO. */
     private fun List<MessageDto>.toLogged() = map { LoggedMessage(it.role, it.content) }
+
+    /** The catalogue is domain; the wire shape is not. They meet here and nowhere else. */
+    private fun List<AgentTool>.toDto() = map {
+        ToolDto(name = it.name, description = it.description, inputSchema = it.inputSchema, strict = it.strict)
+    }
 
     /** Map to a valid API MessageDto — role must be "user" or "assistant". */
     private fun ChatMessage.toApiDto() =

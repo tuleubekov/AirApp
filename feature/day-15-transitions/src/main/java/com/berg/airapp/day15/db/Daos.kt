@@ -76,7 +76,7 @@ interface InvariantDao {
 
     /**
      * IGNORE, not REPLACE: an invariant is immutable once recorded — the model may not weaken a
-     * constraint by re-emitting the tag. Returns the new rowId, or -1 when the row already
+     * constraint by calling record_invariant again. Returns the new rowId, or -1 when the row already
      * existed, so callers can keep the in-memory copy in step with what was actually stored.
      */
     @Insert(onConflict = OnConflictStrategy.IGNORE)

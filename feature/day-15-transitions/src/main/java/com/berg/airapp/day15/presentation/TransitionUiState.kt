@@ -43,7 +43,7 @@ data class TransitionUiState(
      *
      * [TaskData.hasPlan] deliberately stays true through a rejection (the plan still exists),
      * so this is what stops the "План готов — напишите «продолжаем»" hint from rendering
-     * directly under "❌ Арбитр: ...". Cleared when a new [PLAN:] is captured.
+     * directly under "❌ Арбитр: ...". Cleared when a new plan is proposed.
      */
     val planRejected: Boolean = false,
     val transitionEvents: List<TransitionEvent> = emptyList(),

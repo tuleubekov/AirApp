@@ -25,6 +25,32 @@ data class InvariantViolation(
     val reason: String
 )
 
+/**
+ * An invariant as the model reported it, before it becomes an [Invariant] or a persisted row.
+ *
+ * Keywords stay comma-joined here because that is the invariant table's column format: this type
+ * is the shape that crosses into `data` unchanged.
+ */
+data class ParsedInvariant(
+    val key: String,
+    val description: String,
+    /** Comma-joined, as stored. */
+    val forbiddenRaw: String,
+    /** Comma-joined, as stored. */
+    val requiredRaw: String
+) {
+    fun toInvariant() = Invariant(
+        key         = key,
+        description = description,
+        forbidden   = forbiddenRaw.toKeywordList(),
+        required    = requiredRaw.toKeywordList()
+    )
+}
+
+/** Splits the comma-joined form used by the invariant table. */
+fun String.toKeywordList(): List<String> =
+    split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
 object InvariantChecker {
 
     fun validate(

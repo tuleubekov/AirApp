@@ -3,6 +3,7 @@ package com.berg.airapp.day15.agent
 import com.berg.airapp.day15.api.LlmClient
 import com.berg.airapp.day15.api.StreamChunk
 import com.berg.airapp.day15.api.dto.MessageDto
+import com.berg.airapp.day15.api.dto.ToolDto
 import com.berg.airapp.day15.data.TaskRepository
 import com.berg.airapp.day15.data.TaskSnapshot
 import com.berg.airapp.day15.domain.ChatMessage
@@ -14,16 +15,48 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonObject
 
 /**
+ * One scripted answer: the prose, and the control signals that arrive beside it.
+ *
+ * Two separate fields rather than tags embedded in the text — which is the point of stage 8-B.
+ * These tests no longer exercise a parser on their way to exercising the orchestration.
+ */
+class Reply(
+    val text: String,
+    vararg calls: Pair<String, String>,
+    /** When set, the stream throws with this message after delivering the text and the calls. */
+    val failsWith: String? = null
+) {
+    val calls: List<Pair<String, String>> = calls.toList()
+}
+
+fun reply(text: String, vararg calls: Pair<String, String>) = Reply(text, *calls)
+
+/** A stream that breaks after the model had already signalled — the log's hardest case. */
+fun replyThenFails(text: String, vararg calls: Pair<String, String>) =
+    Reply(text, *calls, failsWith = "соединение оборвалось")
+
+/**
  * A model that answers from a script.
  *
  * Every answer is delivered in two chunks with a delay between them, so that a second turn
  * starting while a first is still streaming would be observable — which is exactly what
  * [maxConcurrentStreams] records.
+ *
+ * The fake also enforces the rule the real API enforces: **a call the turn was not offered never
+ * happens.** A scripted call for a tool absent from `tools` is dropped into [blockedCalls] instead
+ * of being emitted, so a test can script a planner reaching for EXECUTION and watch the protocol —
+ * not a guard in [com.berg.airapp.day15.domain.TaskMachine] — be what stops it.
  */
-class FakeLlmClient(private vararg val replies: String) : LlmClient {
+class FakeLlmClient(private vararg val replies: Reply) : LlmClient {
 
     /** Every (system, messages) pair the agent sent, in order. */
     val calls = mutableListOf<Pair<String, List<MessageDto>>>()
+
+    /** The tool names offered on each streaming call, in order — the phase's control surface. */
+    val offeredTools = mutableListOf<List<String>>()
+
+    /** Scripted calls the turn was not allowed to make. The API would never deliver these. */
+    val blockedCalls = mutableListOf<String>()
 
     /** The highest number of streams that were open at the same moment. */
     var maxConcurrentStreams = 0
@@ -45,17 +78,29 @@ class FakeLlmClient(private vararg val replies: String) : LlmClient {
     var structuredTemperature: Double? = null
         private set
 
-    override fun stream(systemPrompt: String, messages: List<MessageDto>, maxTokens: Int): Flow<StreamChunk> {
+    override fun stream(
+        systemPrompt: String,
+        messages: List<MessageDto>,
+        maxTokens: Int,
+        tools: List<ToolDto>
+    ): Flow<StreamChunk> {
         calls += systemPrompt to messages
-        val reply = replies.getOrElse(next++) { "" }
+        val offered = tools.map { it.name }
+        offeredTools += offered
+        val reply = replies.getOrElse(next++) { Reply("") }
         return flow {
             open++
             maxConcurrentStreams = maxOf(maxConcurrentStreams, open)
             try {
-                val half = reply.length / 2
-                emit(StreamChunk.Text(reply.take(half)))
+                val half = reply.text.length / 2
+                emit(StreamChunk.Text(reply.text.take(half)))
                 delay(10)                       // a window in which a second stream could start
-                emit(StreamChunk.Text(reply.drop(half)))
+                emit(StreamChunk.Text(reply.text.drop(half)))
+                reply.calls.forEach { (name, input) ->
+                    if (name in offered) emit(StreamChunk.ToolCall(name, input))
+                    else blockedCalls += name
+                }
+                reply.failsWith?.let { throw java.io.IOException(it) }
                 emit(StreamChunk.Usage(inputTokens = 10, outputTokens = 20))
             } finally {
                 open--

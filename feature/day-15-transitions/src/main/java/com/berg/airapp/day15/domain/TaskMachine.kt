@@ -32,7 +32,7 @@ object TaskMachine {
     /**
      * What keeps a plan run going, or null when the task is not mid-plan.
      *
-     * Exposed because a co-emitted transition tag may be refused *after* a step was advanced —
+     * Exposed because a co-emitted transition call may be refused *after* a step was advanced —
      * and then the run must resume rather than go idle with nothing scheduled.
      */
     fun continueTrigger(task: TaskData): String? =
@@ -78,10 +78,10 @@ object TaskMachine {
             advance(task, TaskState.VALIDATION, reason = "доработка выполнена")
         } else TransitionDecision.Ignore
 
-    /** A raw `[NEXT: X]` from the model. */
+    /** A transition the phase requested through its own tool. */
     private fun requestedAdvance(task: TaskData, to: TaskState, reason: String): TransitionDecision =
         // PLANNING → EXECUTION is the Arbiter's transition and only its verdict may perform it.
-        // A raw tag used to reach it through the topology check alone, bypassing the gate this
+        // A raw [NEXT: EXECUTION] tag used to reach it through the topology check alone, bypassing the gate this
         // whole day exists to install.
         if (task.state == TaskState.PLANNING && to == TaskState.EXECUTION) {
             TransitionDecision.Rejected(
@@ -165,7 +165,7 @@ object TaskMachine {
         )
 
         // Rollback to planning: the executor declared the plan unworkable, so it stops being the
-        // current plan. hasPlan stays false until a fresh [PLAN:] arrives — otherwise the
+        // current plan. hasPlan stays false until a fresh `propose_plan` arrives — otherwise the
         // identical rejected plan could be resubmitted and re-approved unchanged. (Contrast an
         // Arbiter rejection, which leaves hasPlan alone: the plan there is still the one on the
         // table, the user just has to refine it.)
@@ -206,7 +206,7 @@ object TaskMachine {
 
 /** Something that happened and might move the task. The machine decides whether it does. */
 sealed interface TransitionRequest {
-    /** A `[PLAN:]` tag was parsed. */
+    /** The planner called `propose_plan`. */
     data class PlanCaptured(val plan: List<String>) : TransitionRequest
     /** The user confirmed the plan. Routing to the Arbiter is the machine's answer. */
     data object PlanSubmitted : TransitionRequest
@@ -218,7 +218,11 @@ sealed interface TransitionRequest {
     data object StepDone : TransitionRequest
     /** A rework turn produced its answer. */
     data object ReworkFinished : TransitionRequest
-    /** A raw `[NEXT: X]` from the model. */
+    /**
+     * A phase asked for the one transition its own tool set allows — `request_rework`
+     * from VALIDATION, `request_replan` from EXECUTION. The target comes from the tool, so an
+     * arbitrary state can no longer be named.
+     */
     data class Advance(val to: TaskState, val reason: String = "") : TransitionRequest
 }
 

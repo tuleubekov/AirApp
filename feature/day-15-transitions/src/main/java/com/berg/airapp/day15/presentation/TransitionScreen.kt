@@ -330,7 +330,7 @@ fun TransitionScreen(
                 items(state.rejectedTransitions, key = { it.id }) { rejected ->
                     RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
                 }
-                // Successful transitions and rollbacks — the reason string from [NEXT: X reason=...]
+                // Successful transitions and rollbacks — the reason a phase gave when it asked
                 // reaches the user only here.
                 items(state.transitionEvents, key = { it.id }) { event ->
                     TransitionEventBanner(event, onDismiss = { viewModel.dismissTransitionEvent(event.id) })

@@ -3,6 +3,7 @@ package com.berg.airapp.day15.api
 import com.berg.airapp.day15.api.dto.MessageDto
 import com.berg.airapp.day15.api.dto.OutputConfig
 import com.berg.airapp.day15.api.dto.OutputFormat
+import com.berg.airapp.day15.api.dto.ToolDto
 import com.berg.airapp.day15.api.dto.TransitionRequest
 import com.berg.airapp.day15.api.dto.StreamEvent
 import io.ktor.client.HttpClient
@@ -23,6 +24,16 @@ import kotlinx.serialization.json.JsonObject
 
 sealed class StreamChunk {
     data class Text(val value: String) : StreamChunk()
+
+    /**
+     * A completed tool call: the model's control signal for this turn.
+     *
+     * [input] is the raw JSON of the call's arguments, exactly as assembled from the stream —
+     * decoding it is the domain's business, not the transport's. Emitted only once the block has
+     * closed, because until then the accumulated fragments are not valid JSON.
+     */
+    data class ToolCall(val name: String, val input: String) : StreamChunk()
+
     data class Usage(val inputTokens: Int, val outputTokens: Int) : StreamChunk()
 }
 
@@ -40,8 +51,9 @@ class TransitionApi(
     override fun stream(
         systemPrompt: String,
         messages: List<MessageDto>,
-        maxTokens: Int
-    ): Flow<StreamChunk> = stream(systemPrompt, messages, maxTokens, schema = null)
+        maxTokens: Int,
+        tools: List<ToolDto>
+    ): Flow<StreamChunk> = stream(systemPrompt, messages, maxTokens, tools, schema = null)
 
     /**
      * One SSE request. With a [schema] the model's answer is constrained to it and arrives as
@@ -51,6 +63,7 @@ class TransitionApi(
         systemPrompt: String,
         messages: List<MessageDto>,
         maxTokens: Int,
+        tools: List<ToolDto>,
         schema: JsonObject?,
         temperature: Double? = null
     ): Flow<StreamChunk> = channelFlow {
@@ -65,6 +78,8 @@ class TransitionApi(
                     system       = systemPrompt,
                     messages     = messages,
                     stream       = true,
+                    // An empty array is not "no tools" to the API — omit the field entirely.
+                    tools        = tools.ifEmpty { null },
                     outputConfig = schema?.let { OutputConfig(OutputFormat(schema = it)) },
                     temperature  = temperature
                 )
@@ -73,6 +88,9 @@ class TransitionApi(
             if (response.status.value !in 200..299)
                 throw Exception("API error ${response.status.value}: ${response.body<String>()}")
             var inputTokens = 0
+            // Keyed by block index: prose and several tool calls stream interleaved, and each
+            // call's arguments arrive as JSON fragments that mean nothing until concatenated.
+            val pendingCalls = mutableMapOf<Int, PendingToolCall>()
             val channel = response.body<ByteReadChannel>()
             while (!channel.isClosedForRead) {
                 val line = channel.readUTF8Line() ?: break
@@ -82,14 +100,35 @@ class TransitionApi(
                 val event = runCatching { json.decodeFromString<StreamEvent>(data) }.getOrNull() ?: continue
                 when (event.type) {
                     "message_start"       -> inputTokens = event.message?.usage?.inputTokens ?: 0
+                    "content_block_start" -> {
+                        val block = event.contentBlock
+                        if (block?.type == "tool_use") {
+                            pendingCalls[event.index] = PendingToolCall(block.name)
+                        }
+                    }
                     "content_block_delta" -> {
-                        val text = event.delta?.takeIf { it.type == "text_delta" }?.text
-                        if (text != null) send(StreamChunk.Text(text))
+                        val delta = event.delta ?: continue
+                        when (delta.type) {
+                            "text_delta"       -> delta.text?.let { send(StreamChunk.Text(it)) }
+                            "input_json_delta" ->
+                                delta.partialJson?.let { pendingCalls[event.index]?.input?.append(it) }
+                        }
+                    }
+                    "content_block_stop"  -> pendingCalls.remove(event.index)?.let { call ->
+                        // A no-argument tool such as `report_step_done` may close without a
+                        // single delta; its call is still a call, with an empty argument object.
+                        val input = call.input.toString().ifBlank { "{}" }
+                        send(StreamChunk.ToolCall(call.name, input))
                     }
                     "message_delta"       -> send(StreamChunk.Usage(inputTokens, event.usage?.outputTokens ?: 0))
                 }
             }
         }
+    }
+
+    /** One tool call being assembled from the stream. */
+    private class PendingToolCall(val name: String) {
+        val input = StringBuilder()
     }
 
     override suspend fun complete(systemPrompt: String, userMessage: String, maxTokens: Int): String =
@@ -111,7 +150,10 @@ class TransitionApi(
         temperature: Double? = null
     ): String {
         val result = StringBuilder()
-        stream(systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens, schema, temperature)
+        stream(
+            systemPrompt, listOf(MessageDto("user", userMessage)), maxTokens,
+            tools = emptyList(), schema = schema, temperature = temperature
+        )
             .onEach { if (it is StreamChunk.Text) result.append(it.value) }
             .collect()
         return result.toString()

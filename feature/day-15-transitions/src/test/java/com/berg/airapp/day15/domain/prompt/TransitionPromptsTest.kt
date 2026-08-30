@@ -1,6 +1,8 @@
 package com.berg.airapp.day15.domain.prompt
 
+import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.Invariant
+import com.berg.airapp.day15.domain.TaskData
 import com.berg.airapp.day15.domain.TaskState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -102,23 +104,64 @@ class TransitionPromptsTest {
             reworkNote = ""
         )
         assertTrue(prompt.contains("Текущий шаг 2/3: написать парсер"))
-        assertTrue(prompt.contains("[STEP DONE]"))
+        assertTrue(prompt.contains(AgentTools.REPORT_STEP_DONE))
         // The terminal condition belongs to code — the executor must not request VALIDATION.
-        assertFalse(prompt.contains("[NEXT: VALIDATION]"))
+        assertFalse(prompt.contains("VALIDATION"))
     }
 
-    // ── Tag rules ─────────────────────────────────────────────────────
+    // ── The control channel ───────────────────────────────────────────
 
+    private val conversationalPrompts get() = listOf(
+        TransitionPrompts.planning(emptyMap(), "t", emptyList()),
+        TransitionPrompts.execution(emptyMap(), "t", 1, 1, "s", listOf("s"), emptyList(), emptyMap(), emptyList(), ""),
+        TransitionPrompts.execution(emptyMap(), "t", 1, 1, "s", listOf("s"), listOf("s"), emptyMap(), emptyList(), "исправь"),
+        TransitionPrompts.validation("t", listOf("s"), emptyList(), emptyList())
+    )
+
+    /**
+     * Finding B4: every control tag was documented by example inside the prompt, so a model
+     * restating its own instructions drove the state machine — a repeated `[INV: ...]` installed
+     * permanent invariants, a repeated `[PLAN: ...]` fabricated a plan. Stage 8-B removes the
+     * cause rather than defending against it: there is no tag left to restate, and no fenced
+     * example to strip before parsing.
+     */
     @Test
-    fun `every prompt that shows a tag example also explains that fenced samples are inert`() {
-        val withExamples = listOf(
-            TransitionPrompts.planning(emptyMap(), "t", emptyList()),
-            TransitionPrompts.execution(emptyMap(), "t", 1, 1, "s", listOf("s"), emptyList(), emptyMap(), emptyList(), ""),
-            TransitionPrompts.validation("t", listOf("s"), emptyList(), emptyList())
+    fun `no prompt teaches a control tag any more`() {
+        val gone = listOf(
+            "[PLAN:", "[PLAN_SUBMITTED]", "[VALIDATION_SUBMITTED]", "[STEP DONE]", "[NEXT:", "[INV:",
+            "```"      // fenced examples are what had to be stripped, and there are none
         )
-        withExamples.forEach { prompt ->
-            assertTrue(prompt.contains("ОБРАЗЦЫ ФОРМАТА"))
-            assertTrue(prompt.contains("БЕЗ блока кода"))
+        conversationalPrompts.forEach { prompt ->
+            gone.forEach { marker ->
+                assertFalse("a prompt still documents «$marker»", prompt.contains(marker))
+            }
+        }
+    }
+
+    /**
+     * A prompt naming a tool the phase was not given would instruct a call the API cannot deliver.
+     * The reverse is not asserted: a tool documents itself through its own `description`, so the
+     * system prompt is not obliged to repeat it.
+     */
+    @Test
+    fun `no prompt names a tool its phase was not given`() {
+        val cases = listOf(
+            TaskState.PLANNING to TransitionPrompts.planning(emptyMap(), "t", emptyList()),
+            TaskState.EXECUTION to
+                TransitionPrompts.execution(emptyMap(), "t", 1, 1, "s", listOf("s"), emptyList(), emptyMap(), emptyList(), ""),
+            TaskState.VALIDATION to TransitionPrompts.validation("t", listOf("s"), emptyList(), emptyList())
+        )
+        val everyTool = listOf(
+            AgentTools.RECORD_INVARIANT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN,
+            AgentTools.REPORT_STEP_DONE, AgentTools.REQUEST_REPLAN,
+            AgentTools.REQUEST_REWORK, AgentTools.SUBMIT_REVIEW
+        )
+        cases.forEach { (state, prompt) ->
+            val offered = AgentTools.forTask(TaskData(title = "t", state = state)).map { it.name }.toSet()
+            everyTool.filterNot { it in offered }.forEach { absent ->
+                assertFalse("$state's prompt asks for «$absent», which it cannot call",
+                    prompt.contains(absent))
+            }
         }
     }
 

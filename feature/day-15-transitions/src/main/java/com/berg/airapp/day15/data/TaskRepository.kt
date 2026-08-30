@@ -41,7 +41,7 @@ interface TaskRepository {
      *
      * Returning the outcome is what keeps memory and disk from disagreeing: the caller used to
      * replace its in-memory copy unconditionally while the row was silently kept, so a re-emitted
-     * tag without FORBIDDEN= disabled a keyword check for the session and the original definition
+     * repeat call without `forbidden` disabled a keyword check for the session and the original definition
      * came back on the next restart.
      */
     suspend fun addInvariantIfAbsent(taskId: String, parsed: ParsedInvariant, phase: String): Boolean

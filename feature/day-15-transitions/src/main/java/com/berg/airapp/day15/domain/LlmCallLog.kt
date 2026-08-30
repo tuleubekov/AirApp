@@ -11,7 +11,17 @@ data class LlmCallLog(
     val maxTokens: Int,
     val systemPrompt: String,
     val messages: List<LoggedMessage>,
+    /** Names of the tools this turn was allowed to call — the phase's control surface. */
+    val offeredTools: List<String> = emptyList(),
     val rawResponse: String = "",
+    /**
+     * The control signals this response carried.
+     *
+     * Recorded separately because they no longer appear in [rawResponse]: a tool call arrives in
+     * its own content block, so an export that showed only the prose would not say why the task
+     * moved. Under the tag protocol the signal was inside the text and came along for free.
+     */
+    val toolCalls: List<LoggedToolCall> = emptyList(),
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     val invariantResults: List<InvariantCheckResult> = emptyList(),
@@ -26,6 +36,14 @@ data class LlmCallLog(
 
 /** What was actually sent, kept independent of the transport DTO. */
 data class LoggedMessage(val role: String, val content: String)
+
+/**
+ * One control signal, as it came off the wire.
+ *
+ * [input] is kept raw rather than decoded so the export shows what the model actually sent —
+ * including a call the protocol could not read, which is the case most worth post-morteming.
+ */
+data class LoggedToolCall(val name: String, val input: String)
 
 data class InvariantCheckResult(
     val key: String,
@@ -60,10 +78,24 @@ object LogExporter {
             else log.messages.forEach { msg -> appendLine("[${msg.role}] ${msg.content}") }
             appendLine()
 
+            if (log.offeredTools.isNotEmpty()) {
+                appendLine("→ IN: TOOLS [${log.offeredTools.size}]")
+                appendLine("─".repeat(40))
+                appendLine(log.offeredTools.joinToString(", "))
+                appendLine()
+            }
+
             if (log.rawResponse.isNotEmpty()) {
                 appendLine("← OUT: RESPONSE (raw)  📥${log.inputTokens} 📤${log.outputTokens}")
                 appendLine("─".repeat(40))
                 appendLine(log.rawResponse)
+                appendLine()
+            }
+
+            if (log.toolCalls.isNotEmpty()) {
+                appendLine("← OUT: TOOL CALLS [${log.toolCalls.size}]")
+                appendLine("─".repeat(40))
+                log.toolCalls.forEach { call -> appendLine("🔧 ${call.name} ${call.input}") }
                 appendLine()
             }
 

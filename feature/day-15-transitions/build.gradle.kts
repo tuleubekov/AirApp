@@ -48,4 +48,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Test-only: lets the SSE reader be driven by a canned response body, so the tool_use
+    // event shapes are pinned by a test instead of only by a live API key.
+    testImplementation(libs.ktor.client.mock)
+    testImplementation(libs.ktor.client.content.negotiation)
+    testImplementation(libs.ktor.serialization.kotlinx.json)
 }

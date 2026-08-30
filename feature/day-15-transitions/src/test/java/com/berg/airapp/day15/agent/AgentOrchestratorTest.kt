@@ -1,5 +1,6 @@
 package com.berg.airapp.day15.agent
 
+import com.berg.airapp.day15.domain.AgentTools
 import com.berg.airapp.day15.domain.MessageType
 import com.berg.airapp.day15.domain.TaskState
 import com.berg.airapp.day15.memory.InvariantExtractor
@@ -34,6 +35,22 @@ class AgentOrchestratorTest {
 
     private val task get() = store.value.task
 
+    private fun plan(vararg steps: String) =
+        AgentTools.PROPOSE_PLAN to """{"steps": [${steps.joinToString(",") { "\"$it\"" }}]}"""
+
+    private fun invariant(
+        key: String, description: String,
+        forbidden: String? = null, required: String? = null
+    ) = AgentTools.RECORD_INVARIANT to """
+            {"key": "$key", "description": "$description",
+             "forbidden": [${forbidden?.let { "\"$it\"" }.orEmpty()}],
+             "required": [${required?.let { "\"$it\"" }.orEmpty()}]}
+        """.trimIndent()
+
+    private val submitPlan   = AgentTools.SUBMIT_PLAN to "{}"
+    private val stepDone     = AgentTools.REPORT_STEP_DONE to "{}"
+    private val submitReview = AgentTools.SUBMIT_REVIEW to "{}"
+
     /**
      * Runs [body] against an orchestrator answering from [replies].
      *
@@ -43,7 +60,7 @@ class AgentOrchestratorTest {
      * deliberately skips background work so an endless background loop cannot spin the clock.
      */
     private fun agentTest(
-        vararg replies: String,
+        vararg replies: Reply,
         body: suspend TestScope.(AgentOrchestrator, FakeLlmClient) -> Unit
     ) = runTest {
         val client = FakeLlmClient(*replies)
@@ -61,7 +78,7 @@ class AgentOrchestratorTest {
 
     /**
      * Planning ends only when the user confirms — the planner is told not to volunteer
-     * the submission tag, so a run that never says "продолжаем" never leaves PLANNING.
+     * `submit_plan`, so a run that never says "продолжаем" never leaves PLANNING.
      */
     private suspend fun TestScope.confirmPlan(agent: AgentOrchestrator) {
         agent.sendUserMessage("продолжаем")
@@ -69,14 +86,14 @@ class AgentOrchestratorTest {
     }
 
     /** A script that plans three steps, gets approved, executes them and reaches review. */
-    private val fullRun = arrayOf(
-        "План готов. [PLAN: раз|два|три]",
-        "Отправляю на проверку. [PLAN_SUBMITTED]",
+    private val fullRun get() = arrayOf(
+        reply("План готов.", plan("раз", "два", "три")),
+        reply("Отправляю на проверку.", submitPlan),
         // no verdict here: the Arbiter answers through a schema, not through the chat stream
-        "Шаг 1 сделан. [STEP DONE]",
-        "Шаг 2 сделан. [STEP DONE]",
-        "Шаг 3 сделан. [STEP DONE]",
-        "Проверил, всё хорошо."
+        reply("Шаг 1 сделан.", stepDone),
+        reply("Шаг 2 сделан.", stepDone),
+        reply("Шаг 3 сделан.", stepDone),
+        reply("Проверил, всё хорошо.")
     )
 
     // ── One turn at a time ────────────────────────────────────────────
@@ -115,6 +132,77 @@ class AgentOrchestratorTest {
                 triggers.all { t -> repository.appended.any { it.id == t.id } })
         }
 
+    // ── The control surface ───────────────────────────────────────────
+
+    @Test
+    fun `a phase is only ever offered its own tools`() = agentTest(*fullRun) { agent, client ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        val planningTools = client.offeredTools.first()
+        confirmPlan(agent)
+
+        assertEquals(
+            listOf(AgentTools.RECORD_INVARIANT, AgentTools.PROPOSE_PLAN, AgentTools.SUBMIT_PLAN),
+            planningTools
+        )
+        assertTrue("nothing that opens execution is ever handed to the planner",
+            client.offeredTools.take(2).none { AgentTools.REPORT_STEP_DONE in it })
+        assertTrue("and the executor does get it",
+            client.offeredTools.any { AgentTools.REPORT_STEP_DONE in it })
+    }
+
+    /**
+     * The heart of stage 8-B.
+     *
+     * Under tags this was a rule: `[NEXT: EXECUTION]` from PLANNING parsed fine and had to be
+     * refused by the machine. Now the planner is simply not given a tool that reports a step or
+     * opens the next phase, so the request never reaches the code at all — it cannot be made.
+     */
+    @Test
+    fun `a planner cannot request execution because it has no tool that does`() = agentTest(
+        reply("Вот план.", plan("раз", "два")),
+        reply("Начинаю выполнение.", stepDone)
+    ) { agent, client ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        agent.sendUserMessage("давай уже")
+        advanceUntilIdle()
+
+        assertEquals("the API would never deliver that call",
+            listOf(AgentTools.REPORT_STEP_DONE), client.blockedCalls)
+        assertEquals("so the task cannot have moved", TaskState.PLANNING, task?.state)
+        assertTrue("and nothing had to be refused, because nothing was asked",
+            store.value.rejectedTransitions.isEmpty())
+    }
+
+    @Test
+    fun `an unreadable call is surfaced, never silently dropped`() = agentTest(
+        reply("Вот план.", plan("раз")),
+        reply("Готово.", AgentTools.PROPOSE_PLAN to "{не json")
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        agent.sendUserMessage("ещё раз")
+        advanceUntilIdle()
+
+        assertTrue("the user must see that a signal was lost",
+            store.value.rejectedTransitions.any { AgentTools.PROPOSE_PLAN in it.reason })
+    }
+
+    @Test
+    fun `a turn that is only a tool call still counts as an answer`() = agentTest(
+        reply("Вот план.", plan("раз", "два")),
+        reply("", submitPlan)          // no prose at all — the whole turn is the signal
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        assertEquals("the run continued", TaskState.EXECUTION, task?.state)
+        assertTrue("and no empty bubble was written",
+            store.value.messages.none { it.role == "assistant" && it.content.isBlank() })
+    }
+
     // ── The Arbiter gate ──────────────────────────────────────────────
 
     @Test
@@ -135,8 +223,8 @@ class AgentOrchestratorTest {
 
     @Test
     fun `a rejected plan stays in planning and keeps hasPlan`() = agentTest(
-        "Вот план. [PLAN: раз|два]",
-        "Отправляю. [PLAN_SUBMITTED]"
+        reply("Вот план.", plan("раз", "два")),
+        reply("Отправляю.", submitPlan)
     ) { agent, client ->
         client.verdict = """{"approved": false, "reason": "шаг 2 расплывчат"}"""
         agent.startTask("задача")
@@ -151,8 +239,8 @@ class AgentOrchestratorTest {
 
     @Test
     fun `an unreadable verdict is reported as unavailable, not as a rejection`() = agentTest(
-        "Вот план. [PLAN: раз|два]",
-        "Отправляю. [PLAN_SUBMITTED]"
+        reply("Вот план.", plan("раз", "два")),
+        reply("Отправляю.", submitPlan)
     ) { agent, client ->
         client.verdict = "Думаю, план хорош"      // prose where an object was required
         agent.startTask("задача")
@@ -167,7 +255,8 @@ class AgentOrchestratorTest {
 
     @Test
     fun `a failed Arbiter call is recorded with its reason`() = agentTest(
-        "План. [PLAN: раз]", "[PLAN_SUBMITTED]"
+        reply("План.", plan("раз")),
+        reply("", submitPlan)
     ) { agent, client ->
         client.verdict = "мусор"
         agent.startTask("задача")
@@ -178,18 +267,63 @@ class AgentOrchestratorTest {
         assertTrue("the export must show what happened", arbiterLog.error.isNotEmpty())
     }
 
+    // ── Observability ─────────────────────────────────────────────────
+
+    /**
+     * The signal no longer travels inside the response text, so an export that only showed the
+     * prose would no longer say why the task moved.
+     */
     @Test
-    fun `a raw NEXT EXECUTION never reaches execution`() = agentTest(
-        "План. [PLAN: раз|два]",
-        "Начинаю. [NEXT: EXECUTION]"
+    fun `the log records both what was offered and what was called`() = agentTest(
+        reply("План готов.", plan("раз", "два"))
     ) { agent, _ ->
         agent.startTask("задача")
         advanceUntilIdle()
-        agent.sendUserMessage("давай уже")
-        advanceUntilIdle()
 
-        assertEquals("only the Arbiter may open EXECUTION", TaskState.PLANNING, task?.state)
-        assertTrue(store.value.rejectedTransitions.any { "арбитра" in it.reason })
+        val log = callLogs.snapshot().first { it.phase == TaskState.PLANNING.name }
+        assertTrue(AgentTools.PROPOSE_PLAN in log.offeredTools)
+        assertEquals(AgentTools.PROPOSE_PLAN, log.toolCalls.single().name)
+        assertTrue("the raw arguments are kept for the post-mortem",
+            log.toolCalls.single().input.contains("раз"))
+    }
+
+    /**
+     * A `required` keyword treats the empty string as a violation, so a turn that is nothing but
+     * a signal would be sent back to rewrite an answer it never wrote — and the step it reported
+     * would be dropped on the way. The tag protocol had the same hole, but only for a degenerate
+     * answer; here a control-only turn is a shape the protocol supports on purpose.
+     */
+    @Test
+    fun `a control-only turn is not accused of breaking an invariant it had no text to break`() = agentTest(
+        reply(
+            "Зафиксировал. План готов.",
+            invariant("kotlin_only", "Только Kotlin", required = "Kotlin"),
+            plan("раз", "два")
+        ),
+        reply("", submitPlan),
+        reply("", stepDone)            // the executor answers with the signal and nothing else
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        assertTrue("there was no prose to check, so there is nothing to accuse it of",
+            store.value.messages.none { it.type == MessageType.INVARIANT_VIOLATION })
+        assertEquals("and the step it reported actually counted", listOf("раз"), task?.done)
+    }
+
+    @Test
+    fun `a stream that breaks after signalling still records what it signalled`() = agentTest(
+        reply("Вот план.", plan("раз")),
+        replyThenFails("Шаг сделан.", submitPlan)
+    ) { agent, _ ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        val broken = callLogs.snapshot().last { it.error.isNotEmpty() }
+        assertEquals("the turn is abandoned, so the log is the only place the signal survives",
+            AgentTools.SUBMIT_PLAN, broken.toolCalls.single().name)
     }
 
     // ── Stop ──────────────────────────────────────────────────────────
@@ -230,9 +364,9 @@ class AgentOrchestratorTest {
     // ── Invariants ────────────────────────────────────────────────────
 
     @Test
-    fun `an invariant tag is captured once and never weakened by a repeat`() = agentTest(
-        "Зафиксировал. [INV: no_rxjava | Не использовать RxJava | FORBIDDEN=RxJava]",
-        "Повторю. [INV: no_rxjava | Не использовать RxJava]"
+    fun `an invariant call is captured once and never weakened by a repeat`() = agentTest(
+        reply("Зафиксировал.", invariant("no_rxjava", "Не использовать RxJava", forbidden = "RxJava")),
+        reply("Повторю.", invariant("no_rxjava", "Не использовать RxJava"))
     ) { agent, _ ->
         agent.startTask("задача")
         advanceUntilIdle()
@@ -246,10 +380,14 @@ class AgentOrchestratorTest {
 
     @Test
     fun `a violating answer is retried once, and the violating turn does not advance the plan`() = agentTest(
-        "Ограничение. [INV: no_rxjava | Без RxJava | FORBIDDEN=RxJava]\nПлан. [PLAN: раз|два]",
-        "[PLAN_SUBMITTED]",
-        "Беру RxJava. [STEP DONE]",
-        "Переписал без него. [STEP DONE]"
+        reply(
+            "Ограничение зафиксировано. План готов.",
+            invariant("no_rxjava", "Без RxJava", forbidden = "RxJava"),
+            plan("раз", "два")
+        ),
+        reply("", submitPlan),
+        reply("Беру RxJava.", stepDone),
+        reply("Переписал без него.", stepDone)
     ) { agent, _ ->
         agent.startTask("задача")
         advanceUntilIdle()
@@ -259,6 +397,29 @@ class AgentOrchestratorTest {
             store.value.messages.any { it.type == MessageType.INVARIANT_VIOLATION })
         assertEquals("only the clean rewrite may count as the step", listOf("раз"), task?.done)
         assertEquals(2, task?.step)
+    }
+
+    // ── The rework loop ───────────────────────────────────────────────
+
+    @Test
+    fun `validation sends the work back with its critique, and the executor sees it`() = agentTest(
+        reply("План готов.", plan("раз")),
+        reply("", submitPlan),
+        reply("Шаг 1 сделан.", stepDone),
+        reply("Нашёл проблему.", AgentTools.REQUEST_REWORK to """{"reason": "шаг 1 не покрыт тестами"}"""),
+        reply("Исправил."),
+        reply("Теперь хорошо.", submitReview)
+    ) { agent, client ->
+        agent.startTask("задача")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        val reworkPrompt = client.calls.map { it.first }.last { "ДОРАБОТКА" in it }
+        assertTrue("the critique is the only thing the executor gets",
+            reworkPrompt.contains("шаг 1 не покрыт тестами"))
+        assertTrue("a rework turn has no step to report",
+            client.offeredTools.none { it == listOf(AgentTools.REQUEST_REPLAN, AgentTools.REPORT_STEP_DONE) })
+        assertEquals("and the rework closes in code, not by a tool", TaskState.DONE, task?.state)
     }
 
     // ── Context window ────────────────────────────────────────────────
@@ -286,7 +447,7 @@ class AgentOrchestratorTest {
 
     @Test
     fun `a captured plan is persisted, so the guard survives a restart`() =
-        agentTest("Вот план. [PLAN: раз|два|три]") { agent, _ ->
+        agentTest(reply("Вот план.", plan("раз", "два", "три"))) { agent, _ ->
             agent.startTask("задача")
             advanceUntilIdle()
 

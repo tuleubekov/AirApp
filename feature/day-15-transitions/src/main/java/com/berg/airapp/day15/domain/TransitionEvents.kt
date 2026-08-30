@@ -25,7 +25,7 @@ data class TransitionEvent(
  * An attempted transition that was refused.
  *
  * Surfaces to the user so the refusal is visible — not a silent no-op.
- * Example: the model emits [NEXT: EXECUTION] before a plan exists →
+ * Example: the executor asks to go back to planning while a guard forbids it →
  *   "⛔ Переход PLANNING → EXECUTION запрещён — план ещё не сформирован"
  */
 data class RejectedTransitionEvent(

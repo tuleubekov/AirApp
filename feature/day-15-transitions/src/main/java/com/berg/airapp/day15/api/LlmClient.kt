@@ -1,6 +1,7 @@
 package com.berg.airapp.day15.api
 
 import com.berg.airapp.day15.api.dto.MessageDto
+import com.berg.airapp.day15.api.dto.ToolDto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
 
@@ -13,10 +14,19 @@ import kotlinx.serialization.json.JsonObject
  * implementation is unchanged.
  */
 interface LlmClient {
+    /**
+     * A conversational turn.
+     *
+     * [tools] is the phase's control surface. Prose comes back as [StreamChunk.Text] and each
+     * completed tool call as a [StreamChunk.ToolCall] — two channels in one response, which is
+     * the whole point: the typing effect keeps streaming while control stops being text that has
+     * to be recognised inside it.
+     */
     fun stream(
         systemPrompt: String,
         messages: List<MessageDto>,
-        maxTokens: Int = 1024
+        maxTokens: Int = 1024,
+        tools: List<ToolDto> = emptyList()
     ): Flow<StreamChunk>
 
     suspend fun complete(

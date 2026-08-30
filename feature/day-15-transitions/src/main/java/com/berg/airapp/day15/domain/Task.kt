@@ -41,12 +41,12 @@ data class TaskData(
     val done: List<String> = emptyList(),
     val current: String = "",
     /**
-     * Code guard: true when a [PLAN:] tag was parsed in the PLANNING phase.
+     * Code guard: true once the planner has called `propose_plan`.
      * PLANNING → EXECUTION is only allowed if hasPlan == true.
      *
      * Day 15: persisted in TaskEntity — app restart no longer loses it.
      *
-     * Lifecycle: set by a [PLAN:] tag, cleared on entering EXECUTION, and cleared again on an
+     * Lifecycle: set by `propose_plan`, cleared on entering EXECUTION, and cleared again on an
      * EXECUTION → PLANNING rollback (the executor declared the plan unworkable, so a fresh one
      * is required). An Arbiter rejection does NOT clear it — the plan still exists, the user
      * refines and resubmits it. Clearing it there produced an unrecoverable
@@ -67,7 +67,7 @@ data class TaskData(
      *
      * [step] is clamped to [total], so completion is never signalled by an out-of-range step —
      * "Шаг 6/5" is no longer representable, and the EXECUTION → VALIDATION transition is driven
-     * by this flag in code rather than by the model remembering to emit [NEXT: VALIDATION].
+     * by this flag in code rather than by the model remembering to ask for the next phase.
      */
     val allStepsDone: Boolean
         get() = total > 0 && done.size >= total

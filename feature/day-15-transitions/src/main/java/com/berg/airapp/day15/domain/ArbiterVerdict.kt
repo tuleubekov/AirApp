@@ -24,12 +24,11 @@ sealed interface Verdict {
 /**
  * The Arbiter answers through a typed channel rather than in prose.
  *
- * Every other agent still signals with tags, because that is what day 15 is about — the model
- * proposes, the code disposes. The Arbiter is the exception that proves the rule: its whole
- * output *is* the decision, there is no prose to stream, so there is nothing to gain from
- * carrying it in text and one whole failure class to lose. "VERDICT: OK" written without the
- * brackets, a preamble before the line, a truncated answer — all of them used to land in the
- * same branch as a real rejection.
+ * It answers with a schema rather than with a tool call, and that is the difference between a
+ * decision and a signal: the other agents write prose *and* signal alongside it, while the
+ * Arbiter's whole output *is* the decision. There is nothing to stream, so the entire response
+ * can be constrained. "VERDICT: OK" written without the brackets, a preamble before the line,
+ * a truncated answer — all of them used to land in the same branch as a real rejection.
  */
 object ArbiterProtocol {
 
