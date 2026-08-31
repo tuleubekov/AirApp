@@ -131,6 +131,29 @@ class AgentOrchestratorTest {
             assertEquals("Оцени.", messages.single().content)
         }
 
+    /**
+     * The task the Arbiter judges is [TaskData.title], and the title is whatever the user typed
+     * first — `startTask` sets it once and nothing updates it afterwards. A chat that opens with
+     * "привет" therefore carried "привет" as its task for the whole run.
+     *
+     * Every other phase already read the refined description the memory extractor writes into
+     * `workingFacts["task"]`. The Arbiter did not, and it is the one caller with no way around a
+     * bad title: it sees the task and the plan and never the conversation, so it was rejecting
+     * real plans for not matching a greeting — correctly, on what it was given.
+     */
+    @Test
+    fun `the Arbiter judges the refined task, not the greeting the chat opened with`() =
+        agentTest(*fullRun) { agent, client ->
+            client.completion = """{"task": "написать парсер CSV"}"""
+            agent.startTask("привет")
+            advanceUntilIdle()
+            confirmPlan(agent)
+
+            val system = client.calls.first { "АРБИТР" in it.first }.first
+            assertTrue("арбитру уходит уточнённая формулировка", system.contains("написать парсер CSV"))
+            assertFalse("а не приветствие, с которого начался чат", system.contains("привет"))
+        }
+
     @Test
     fun `a rejected plan stays in planning and keeps hasPlan`() = agentTest(
         "Вот план. [PLAN: раз|два]",

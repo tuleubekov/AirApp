@@ -521,7 +521,7 @@ class AgentOrchestrator(
         val generation = ++arbiterGeneration
         store.update { it.copy(isArbiterChecking = true, isLoading = false, arbiterUnavailable = null) }
         try {
-            val system = TransitionPrompts.arbiter(task.title, task.plan, store.value.invariants)
+            val system = TransitionPrompts.arbiter(taskDescription(task), task.plan, store.value.invariants)
             val log = LlmCallLog(
                 index        = callLogs.nextIndex(),
                 phase        = "ARBITER",
@@ -662,9 +662,25 @@ class AgentOrchestrator(
 
     // ── Prompt and context ────────────────────────────────────────────
 
+    /**
+     * What the task actually is, as opposed to what the chat happened to open with.
+     *
+     * [TaskData.title] is the user's first message, verbatim and forever — a conversation that
+     * starts with "привет" carries that as its task for the rest of the run. The memory extractor
+     * refines it into `workingFacts["task"]` once the real request is clear, and EXECUTION,
+     * VALIDATION and DONE have always read the refined version.
+     *
+     * The Arbiter did not, and it is the one caller that cannot recover on its own: by design it
+     * sees the task and the plan and never the conversation, so a greeting in the title left it
+     * judging a sorting plan against the word "привет" and rejecting it — correctly, on the
+     * information it had.
+     */
+    private fun taskDescription(task: TaskData): String =
+        store.value.workingFacts["task"]?.takeIf { it.isNotBlank() } ?: task.title
+
     private fun buildSystem(task: TaskData): String {
         val s          = store.value
-        val taskDesc   = s.workingFacts["task"]?.takeIf { it.isNotBlank() } ?: task.title
+        val taskDesc   = taskDescription(task)
         val invariants = s.invariants
         return when (task.state) {
             TaskState.PLANNING   -> TransitionPrompts.planning(s.profileFields, task.title, invariants)
