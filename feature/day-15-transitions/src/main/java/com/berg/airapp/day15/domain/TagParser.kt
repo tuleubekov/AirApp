@@ -21,6 +21,20 @@ object TagParser {
     private val NEXT_TAG = Regex("""\[NEXT:\s*(\w+)(?:\s+reason=([^\]]*))?\]""", RegexOption.IGNORE_CASE)
     private val PLAN_TAG = Regex("""\[PLAN:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
 
+    /**
+     * The planner's own statement of the task, emitted beside the plan.
+     *
+     * `TaskData.title` is the first thing the user typed and nothing ever changed it, so a chat
+     * opened with "привет" carried that as its task for the whole run. Every phase but one could
+     * live with it, because they also see the conversation. The Arbiter cannot: by design it gets
+     * the task and the plan and never the chat, so it was judging real plans against a greeting.
+     *
+     * Reading the task off the memory extractor's `workingFacts["task"]` also works, and works
+     * today — but only while the extractor happens to choose that key. This tag does not depend
+     * on a guess.
+     */
+    private val TASK_TAG = Regex("""\[TASK:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
+
     /** The planning agent emits this neutral tag when the user confirms the plan.
      *  It does NOT know what happens next — routing to the Arbiter is code's responsibility. */
     private val PLAN_SUBMITTED_TAG = Regex("""\[PLAN_SUBMITTED\]""", RegexOption.IGNORE_CASE)
@@ -37,13 +51,13 @@ object TagParser {
 
     /** Every pattern [strip] must remove. A new tag cannot be added without landing here. */
     private val ALL_TAGS = listOf(
-        NEXT_TAG, PLAN_TAG, PLAN_SUBMITTED_TAG, VALIDATION_SUBMITTED_TAG,
+        NEXT_TAG, PLAN_TAG, TASK_TAG, PLAN_SUBMITTED_TAG, VALIDATION_SUBMITTED_TAG,
         STEP_DONE_TAG, VERDICT_TAG, INV_TAG
     )
 
     /** Openers used to tell a half-streamed tag from an ordinary `[` in prose. */
     private val TAG_OPENERS = listOf(
-        "[NEXT:", "[PLAN:", "[PLAN_SUBMITTED]", "[VALIDATION_SUBMITTED]",
+        "[NEXT:", "[PLAN:", "[TASK:", "[PLAN_SUBMITTED]", "[VALIDATION_SUBMITTED]",
         "[STEP DONE]", "[VERDICT:", "[INV:"
     )
 
@@ -84,6 +98,7 @@ object TagParser {
         }
         return ParsedTags(
             plan                = parsePlan(text),
+            task                = TASK_TAG.find(text)?.groupValues?.get(1)?.trim().orEmpty(),
             planSubmitted       = PLAN_SUBMITTED_TAG.containsMatchIn(text),
             validationSubmitted = VALIDATION_SUBMITTED_TAG.containsMatchIn(text),
             stepDone            = STEP_DONE_TAG.containsMatchIn(text),
@@ -206,6 +221,8 @@ fun String.toKeywordList(): List<String> =
 
 data class ParsedTags(
     val plan: List<String>,
+    /** The planner's statement of the task. Empty when the response carried no `[TASK:]`. */
+    val task: String,
     val planSubmitted: Boolean,
     val validationSubmitted: Boolean,
     val stepDone: Boolean,

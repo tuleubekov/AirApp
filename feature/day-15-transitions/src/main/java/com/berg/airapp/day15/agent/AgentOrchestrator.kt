@@ -289,7 +289,7 @@ class AgentOrchestrator(
         if (phase == TaskState.PLANNING.name) {
             val tags = TagParser.parse(rawText)
             saveInvariants(taskId, tags.invariants, phase)
-            dispatch(TransitionRequest.PlanCaptured(tags.plan))
+            dispatch(TransitionRequest.PlanCaptured(tags.task, tags.plan))
         }
 
         val retryScheduled = enforceInvariants(taskId, rawText, isRetry, phase, logIndex, autoTriggered)

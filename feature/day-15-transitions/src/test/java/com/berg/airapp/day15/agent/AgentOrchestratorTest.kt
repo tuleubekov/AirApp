@@ -154,6 +154,25 @@ class AgentOrchestratorTest {
             assertFalse("а не приветствие, с которого начался чат", system.contains("привет"))
         }
 
+    /**
+     * The protocol version of the same guarantee: `[TASK:]` states the task explicitly, so the
+     * Arbiter no longer depends on the memory extractor happening to store a key called "task".
+     */
+    @Test
+    fun `a TASK tag decides what the Arbiter judges`() = agentTest(
+        "План готов. [TASK: написать парсер CSV] [PLAN: раз|два]",
+        "Отправляю. [PLAN_SUBMITTED]",
+        "[VERDICT: OK]"
+    ) { agent, client ->
+        agent.startTask("привет")
+        advanceUntilIdle()
+        confirmPlan(agent)
+
+        assertEquals("формулировка стала заголовком задачи", "написать парсер CSV", task?.title)
+        val system = client.calls.first { "АРБИТР" in it.first }.first
+        assertTrue(system.contains("написать парсер CSV"))
+    }
+
     @Test
     fun `a rejected plan stays in planning and keeps hasPlan`() = agentTest(
         "Вот план. [PLAN: раз|два]",

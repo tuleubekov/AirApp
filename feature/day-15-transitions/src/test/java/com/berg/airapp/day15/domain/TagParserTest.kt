@@ -21,6 +21,18 @@ class TagParserTest {
     }
 
     @Test
+    fun `task tag carries the planner's statement and is hidden from the chat`() {
+        val raw = "Вот план.\n[TASK: написать парсер CSV на Kotlin]\n[PLAN: раз|два]"
+        assertEquals("написать парсер CSV на Kotlin", TagParser.parse(raw).task)
+        assertEquals("служебный тег, пользователь его не видит", "Вот план.", TagParser.strip(raw))
+    }
+
+    @Test
+    fun `a response without a task tag reports an empty statement, not null`() {
+        assertEquals("", TagParser.parse("Вот план.\n[PLAN: раз|два]").task)
+    }
+
+    @Test
     fun `empty plan segments are dropped, so an empty plan stays empty`() {
         assertEquals(emptyList<String>(), TagParser.parse("[PLAN: |  | ]").plan)
     }

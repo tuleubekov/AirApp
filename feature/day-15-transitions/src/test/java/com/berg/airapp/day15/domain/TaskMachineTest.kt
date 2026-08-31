@@ -42,6 +42,29 @@ class TaskMachineTest {
     private fun rejected(task: TaskData, request: TransitionRequest) =
         decide(task, request) as TransitionDecision.Rejected
 
+    // ── The task the Arbiter will judge ───────────────────────────────
+
+    /**
+     * `title` used to be the user's first message and nothing ever replaced it, so a chat that
+     * opened with a greeting carried the greeting as its task. The Arbiter sees the task and the
+     * plan and never the conversation, so it had no way to recover from that.
+     */
+    @Test
+    fun `a captured plan replaces the title with the planner's statement`() {
+        val task = TaskData(title = "привет", state = TaskState.PLANNING)
+        val applied = applied(task, TransitionRequest.PlanCaptured("парсер CSV", listOf("раз", "два")))
+        assertEquals("парсер CSV", applied.task.title)
+    }
+
+    /** Revising the steps without restating the task must not throw the statement away. */
+    @Test
+    fun `a plan captured without a statement keeps the title it already had`() {
+        val task = TaskData(title = "парсер CSV", state = TaskState.PLANNING)
+        val applied = applied(task, TransitionRequest.PlanCaptured("", listOf("раз", "два", "три")))
+        assertEquals("парсер CSV", applied.task.title)
+        assertEquals(listOf("раз", "два", "три"), applied.task.plan)
+    }
+
     // ── The Arbiter gate cannot be bypassed ───────────────────────────
 
     @Test
@@ -212,7 +235,7 @@ class TaskMachineTest {
         val rolledBack = applied(executing(step = 2), TransitionRequest.Advance(TaskState.PLANNING)).task
         rejected(rolledBack, TransitionRequest.PlanSubmitted)
 
-        val recaptured = applied(rolledBack, TransitionRequest.PlanCaptured(listOf("новый шаг"))).task
+        val recaptured = applied(rolledBack, TransitionRequest.PlanCaptured("новая задача", listOf("новый шаг"))).task
         assertTrue(recaptured.hasPlan)
         assertTrue(decide(recaptured, TransitionRequest.PlanSubmitted) is TransitionDecision.NeedsArbiter)
     }
@@ -221,7 +244,7 @@ class TaskMachineTest {
 
     @Test
     fun `capturing a plan arms the guard and sizes the run`() {
-        val d = applied(planning(hasPlan = false), TransitionRequest.PlanCaptured(plan))
+        val d = applied(planning(hasPlan = false), TransitionRequest.PlanCaptured("задача", plan))
         assertTrue(d.task.hasPlan)
         assertEquals(3, d.task.total)
         assertNull("capturing a plan is not a phase transition", d.event)
@@ -230,7 +253,7 @@ class TaskMachineTest {
     @Test
     fun `an empty plan capture changes nothing`() {
         assertEquals(TransitionDecision.Ignore,
-            decide(planning(hasPlan = false), TransitionRequest.PlanCaptured(emptyList())))
+            decide(planning(hasPlan = false), TransitionRequest.PlanCaptured("задача", emptyList())))
     }
 
     // ── Topology ──────────────────────────────────────────────────────

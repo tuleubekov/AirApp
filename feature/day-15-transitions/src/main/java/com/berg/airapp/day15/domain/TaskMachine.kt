@@ -18,7 +18,7 @@ object TaskMachine {
     const val MAX_REWORKS = 2
 
     fun decide(task: TaskData, request: TransitionRequest): TransitionDecision = when (request) {
-        is TransitionRequest.PlanCaptured     -> capturePlan(task, request.plan)
+        is TransitionRequest.PlanCaptured     -> capturePlan(task, request.task, request.plan)
         TransitionRequest.PlanSubmitted       -> submitPlan(task)
         is TransitionRequest.ArbiterVerdict   ->
             // A rejection changes nothing: the plan is still on the table, the user refines it.
@@ -42,9 +42,23 @@ object TaskMachine {
 
     // ── Requests ──────────────────────────────────────────────────────
 
-    private fun capturePlan(task: TaskData, plan: List<String>): TransitionDecision =
+    private fun capturePlan(
+        task: TaskData,
+        statement: String,
+        plan: List<String>
+    ): TransitionDecision =
         if (plan.isEmpty() || task.state != TaskState.PLANNING) TransitionDecision.Ignore
-        else TransitionDecision.Apply(task.copy(plan = plan, total = plan.size, hasPlan = true))
+        else TransitionDecision.Apply(
+            task.copy(
+                // A blank statement leaves the previous title standing. Revising the steps without
+                // restating the task is a legitimate second `[PLAN:]`, and dropping the title there
+                // would hand the Arbiter back the greeting the chat opened with.
+                title   = statement.ifBlank { task.title },
+                plan    = plan,
+                total   = plan.size,
+                hasPlan = true
+            )
+        )
 
     private fun submitPlan(task: TaskData): TransitionDecision = when {
         task.state != TaskState.PLANNING -> TransitionDecision.Ignore
@@ -207,7 +221,7 @@ object TaskMachine {
 /** Something that happened and might move the task. The machine decides whether it does. */
 sealed interface TransitionRequest {
     /** A `[PLAN:]` tag was parsed. */
-    data class PlanCaptured(val plan: List<String>) : TransitionRequest
+    data class PlanCaptured(val task: String, val plan: List<String>) : TransitionRequest
     /** The user confirmed the plan. Routing to the Arbiter is the machine's answer. */
     data object PlanSubmitted : TransitionRequest
     /** The Arbiter answered. Only its approval can perform PLANNING → EXECUTION. */

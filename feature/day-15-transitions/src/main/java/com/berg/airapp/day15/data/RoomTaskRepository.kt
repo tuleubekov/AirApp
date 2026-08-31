@@ -39,6 +39,9 @@ class RoomTaskRepository(
 
     override suspend fun saveTask(task: TaskData) = taskDao.updateProgress(
         id          = task.id,
+        // `[TASK:]` replaces the title with the planner's statement, so the update has to carry
+        // it. No migration: the column has always been there, the UPDATE simply never set it.
+        title       = task.title,
         state       = task.state.name,
         step        = task.step,
         total       = task.total,
