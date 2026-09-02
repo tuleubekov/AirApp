@@ -131,9 +131,6 @@ class TransitionViewModel(
 
     // ── Banners ───────────────────────────────────────────────────────
 
-    fun dismissTransitionEvent(id: String) =
-        store.update { it.copy(transitionEvents = it.transitionEvents.filter { e -> e.id != id }) }
-
     fun dismissRejectedTransition(id: String) =
         store.update { it.copy(rejectedTransitions = it.rejectedTransitions.filter { e -> e.id != id }) }
 

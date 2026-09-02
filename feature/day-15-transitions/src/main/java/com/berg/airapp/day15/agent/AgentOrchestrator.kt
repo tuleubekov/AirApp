@@ -336,10 +336,8 @@ class AgentOrchestrator(
     ) {
         store.update { current ->
             current.copy(
-                task             = decision.task,
-                transitionEvents = decision.event
-                    ?.let { current.transitionEvents + it } ?: current.transitionEvents,
-                planRejected     = false
+                task         = decision.task,
+                planRejected = false
             )
         }
         repository.saveTask(decision.task)
@@ -376,7 +374,7 @@ class AgentOrchestrator(
         if (tags.stepDone) {
             when (val decision = TaskMachine.decide(task, TransitionRequest.StepDone)) {
                 is TransitionDecision.Apply -> {
-                    val steppedWithinPlan = decision.event == null
+                    val steppedWithinPlan = decision.task.state == task.state
                     if (!steppedWithinPlan || tags.next == null) {
                         apply(decision)
                         return

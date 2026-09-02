@@ -1,7 +1,6 @@
 package com.berg.airapp.day15.domain
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,7 +114,7 @@ class TaskMachineTest {
     fun `entering execution announces the first step`() {
         val d = applied(planning(), TransitionRequest.ArbiterVerdict(approved = true))
         assertEquals("Начни выполнение шага 1: шаг 1", d.trigger)
-        assertNotNull(d.event)
+        assertEquals(TaskState.EXECUTION, d.task.state)
     }
 
     // ── Walking the plan ──────────────────────────────────────────────
@@ -126,7 +125,7 @@ class TaskMachineTest {
         assertEquals(2, d.task.step)
         assertEquals("шаг 2", d.task.current)
         assertEquals("Продолжай. Выполни шаг 2/3: шаг 2", d.trigger)
-        assertNull("a step advance is not a phase transition", d.event)
+        assertEquals("a step advance is not a phase transition", TaskState.EXECUTION, d.task.state)
     }
 
     @Test
@@ -247,7 +246,7 @@ class TaskMachineTest {
         val d = applied(planning(hasPlan = false), TransitionRequest.PlanCaptured("задача", plan))
         assertTrue(d.task.hasPlan)
         assertEquals(3, d.task.total)
-        assertNull("capturing a plan is not a phase transition", d.event)
+        assertEquals("capturing a plan is not a phase transition", TaskState.PLANNING, d.task.state)
     }
 
     @Test

@@ -330,11 +330,6 @@ fun TransitionScreen(
                 items(state.rejectedTransitions, key = { it.id }) { rejected ->
                     RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
                 }
-                // Successful transitions and rollbacks — the reason string from [NEXT: X reason=...]
-                // reaches the user only here.
-                items(state.transitionEvents, key = { it.id }) { event ->
-                    TransitionEventBanner(event, onDismiss = { viewModel.dismissTransitionEvent(event.id) })
-                }
                 items(state.conflictBanners, key = { it.id }) { conflict ->
                     InvariantConflictBanner(conflict, onDismiss = { viewModel.dismissConflict(conflict.id) })
                 }

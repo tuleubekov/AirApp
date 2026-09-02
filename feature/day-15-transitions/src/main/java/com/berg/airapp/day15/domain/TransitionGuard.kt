@@ -59,11 +59,6 @@ object TransitionGuard {
             )
         }
     }
-
-    /** True for rollback transitions (agent requests rework). */
-    fun isRollback(from: TaskState, to: TaskState): Boolean =
-        from == TaskState.VALIDATION && to == TaskState.EXECUTION ||
-        from == TaskState.EXECUTION  && to == TaskState.PLANNING
 }
 
 sealed class TransitionResult {

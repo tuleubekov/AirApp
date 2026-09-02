@@ -47,13 +47,6 @@ class TransitionGuardTest {
         assertTrue("must name the legal alternative", reason.contains("EXECUTION"))
     }
 
-    @Test
-    fun `rollbacks are recognised as such`() {
-        assertTrue(TransitionGuard.isRollback(TaskState.VALIDATION, TaskState.EXECUTION))
-        assertTrue(TransitionGuard.isRollback(TaskState.EXECUTION, TaskState.PLANNING))
-        assertEquals(false, TransitionGuard.isRollback(TaskState.PLANNING, TaskState.EXECUTION))
-    }
-
     private fun assertAllowed(from: TaskState, to: TaskState) =
         assertTrue("$from → $to must be allowed", TransitionGuard.validate(from, to) is TransitionResult.Allowed)
 

@@ -27,11 +27,10 @@ import androidx.compose.ui.unit.dp
 import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
-import com.berg.airapp.day15.domain.TransitionEvent
 
 /**
- * Everything the agent has to tell the user out-of-band: a transition, a refusal, a broken
- * invariant, an unreachable Arbiter.
+ * Everything the agent has to tell the user out-of-band: a refusal, a broken invariant, an
+ * unreachable Arbiter.
  *
  * They all render at the bottom of the list, where the viewport is pinned — rendered above the
  * conversation they sat off-screen, which made "a refusal is never silent" untrue in practice.
@@ -215,37 +214,6 @@ internal fun PlanReadyHint() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
             )
-        }
-    }
-}
-
-// ── Transition event banner ───────────────────────────────────────────
-
-@Composable
-internal fun TransitionEventBanner(event: TransitionEvent, onDismiss: () -> Unit) {
-    val bgColor = if (event.isRollback) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
-    val fgColor = if (event.isRollback) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (event.isRollback) "↩️ Откат: ${stateLabel(event.from)} → ${stateLabel(event.to)}"
-                       else "✅ Переход: ${stateLabel(event.from)} → ${stateLabel(event.to)}",
-                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = fgColor
-            )
-            if (event.reason.isNotBlank()) {
-                Text(text = event.reason, style = MaterialTheme.typography.bodySmall, color = fgColor.copy(alpha = 0.7f))
-            }
-        }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Outlined.Close, contentDescription = "Закрыть", tint = fgColor, modifier = Modifier.size(16.dp))
         }
     }
 }

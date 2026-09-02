@@ -6,7 +6,6 @@ import com.berg.airapp.day15.domain.Invariant
 import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
 import com.berg.airapp.day15.domain.TaskData
-import com.berg.airapp.day15.domain.TransitionEvent
 
 /**
  * Everything the screen renders, and nothing else.
@@ -46,7 +45,6 @@ data class TransitionUiState(
      * directly under "❌ Арбитр: ...". Cleared when a new [PLAN:] is captured.
      */
     val planRejected: Boolean = false,
-    val transitionEvents: List<TransitionEvent> = emptyList(),
     /** Day 15: rejected transitions shown as banners — rejection is never silent. */
     val rejectedTransitions: List<RejectedTransitionEvent> = emptyList(),
     val conflictBanners: List<InvariantConflict> = emptyList(),

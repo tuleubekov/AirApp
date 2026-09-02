@@ -150,7 +150,6 @@ object TaskMachine {
         val next = task.transitioned(to, reason)
         return TransitionDecision.Apply(
             task    = next,
-            event   = TransitionEvent(from = task.state, to = to, reason = reason),
             trigger = triggerFor(next)
         )
     }
@@ -244,12 +243,14 @@ sealed interface TransitionDecision {
     data class NeedsArbiter(val plan: List<String>) : TransitionDecision
 
     /**
-     * The task moved. [event] is null when the change is not a phase transition (a plan capture,
-     * a step advance), and [trigger] is the message that starts the next turn, if any.
+     * The task moved. [trigger] is the message that starts the next turn, if any.
+     *
+     * Not every Apply is a phase change — a plan capture and a step advance leave the state as it
+     * was. A caller that has to tell the two apart compares [task].state with the state it passed
+     * into [TaskMachine.decide]; there is no separate flag to keep in sync.
      */
     data class Apply(
         val task: TaskData,
-        val event: TransitionEvent? = null,
         val trigger: String? = null
     ) : TransitionDecision
 
