@@ -8,7 +8,6 @@ import com.berg.airapp.day15.domain.ArbiterUnavailable
 import com.berg.airapp.day15.domain.ChatMessage
 import com.berg.airapp.day15.domain.InvariantCheckResult
 import com.berg.airapp.day15.domain.InvariantChecker
-import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.InvariantViolation
 import com.berg.airapp.day15.domain.LlmCallLog
 import com.berg.airapp.day15.domain.LoggedMessage
@@ -473,7 +472,19 @@ class AgentOrchestrator(
         if (violations.isEmpty()) return false
 
         if (alreadyRetried) {
-            store.update { it.copy(conflictBanners = it.conflictBanners + InvariantConflict(violations = violations, isFinal = true)) }
+            // One retry, and no more: a model that did not fix it the first time returned a
+            // byte-identical answer the second, so asking again only burns calls. What is left is
+            // to tell the user — in the chat, under the answer that broke the rule. The notice is
+            // kept out of the model's window in [buildContextMessages]; it asks for nothing, and
+            // in the context it would read as a complaint sitting in front of the next step.
+            val notice = ChatMessage(
+                role    = "user",
+                content = buildFinalViolationNotice(violations),
+                phase   = store.value.task?.state?.name.orEmpty(),
+                type    = MessageType.INVARIANT_FINAL
+            )
+            repository.appendMessage(taskId, notice)
+            store.update { it.copy(messages = it.messages + notice) }
             return false
         }
 
@@ -498,6 +509,14 @@ class AgentOrchestrator(
         }
         append("\nПерепиши ответ, строго соблюдая все инварианты.")
     }
+
+    /** The same violations, worded as a report to the user rather than as an instruction. */
+    private fun buildFinalViolationNotice(violations: List<InvariantViolation>): String = buildString {
+        append("⛔ Инвариант нарушен — повторная попытка не помогла:\n\n")
+        violations.forEach { v ->
+            append("• [${v.invariant.key}] ${v.invariant.description}: ${v.reason}\n")
+        }
+    }.trimEnd()
 
     // ── Arbiter ───────────────────────────────────────────────────────
 
@@ -695,7 +714,11 @@ class AgentOrchestrator(
     }
 
     private fun buildContextMessages(task: TaskData): List<MessageDto> {
-        val all = store.value.messages
+        // The chat list is also the model's context, so a message the user must see is a message
+        // the model reads. INVARIANT_FINAL is the one kind addressed to the user alone, and it is
+        // dropped here — the direction AUTO_TRIGGER already covers the other way round, being sent
+        // to the model and hidden from the screen.
+        val all = store.value.messages.filter { it.type != MessageType.INVARIANT_FINAL }
         val window = when (task.state) {
             TaskState.VALIDATION -> {
                 val execMsgs = all.filter { it.phase == TaskState.EXECUTION.name }.takeLast(WINDOW_SIZE)

@@ -25,6 +25,14 @@ enum class MessageType {
     /** Invariant violation retry prompt — same visual as a rejected verdict. */
     INVARIANT_VIOLATION,
     /**
+     * The retry did not help and no further one is coming.
+     *
+     * Shown in the chat where the violation happened, and deliberately withheld from the model's
+     * window by [com.berg.airapp.day15.agent.AgentOrchestrator]: it reports an outcome and asks
+     * for nothing, so in the context it would be a complaint with no task attached.
+     */
+    INVARIANT_FINAL,
+    /**
      * Auto-generated orchestration trigger ("Начни шаг 1", "Продолжай", etc.).
      * Stored in DB and sent to the LLM — but never shown in the UI.
      */

@@ -330,9 +330,6 @@ fun TransitionScreen(
                 items(state.rejectedTransitions, key = { it.id }) { rejected ->
                     RejectedTransitionBanner(rejected, onDismiss = { viewModel.dismissRejectedTransition(rejected.id) })
                 }
-                items(state.conflictBanners, key = { it.id }) { conflict ->
-                    InvariantConflictBanner(conflict, onDismiss = { viewModel.dismissConflict(conflict.id) })
-                }
 
                 if (state.isArbiterChecking) {
                     item(key = "arbiter_checking") {

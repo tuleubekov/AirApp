@@ -60,6 +60,7 @@ internal fun MessageBubble(msg: ChatMessage, isStreaming: Boolean = false) {
     // The rejection used to be told from the approval by the emoji its text starts with, which
     // made a copy edit silently change how the message renders.
     val isNotice = msg.type == MessageType.INVARIANT_VIOLATION ||
+                   msg.type == MessageType.INVARIANT_FINAL ||
                    msg.type == MessageType.ARBITER_REJECTED ||
                    msg.type == MessageType.ARBITER_VERDICT      // legacy rows
     if (isNotice) {

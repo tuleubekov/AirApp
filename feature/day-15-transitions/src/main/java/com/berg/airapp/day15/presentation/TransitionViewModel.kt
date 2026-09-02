@@ -134,9 +134,6 @@ class TransitionViewModel(
     fun dismissRejectedTransition(id: String) =
         store.update { it.copy(rejectedTransitions = it.rejectedTransitions.filter { e -> e.id != id }) }
 
-    fun dismissConflict(id: String) =
-        store.update { it.copy(conflictBanners = it.conflictBanners.filter { b -> b.id != id }) }
-
     fun dismissArbiterUnavailable() = store.update { it.copy(arbiterUnavailable = null) }
 
     fun dismissError() = store.update { it.copy(error = null) }

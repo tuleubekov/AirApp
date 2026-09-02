@@ -25,13 +25,6 @@ data class RejectedTransitionEvent(
     val reason: String
 )
 
-/** One or more invariants the model's answer broke. [isFinal] means the retry did not help. */
-data class InvariantConflict(
-    val id: String = UUID.randomUUID().toString(),
-    val violations: List<InvariantViolation>,
-    val isFinal: Boolean = false
-)
-
 /**
  * The Arbiter could not be reached — a transport failure, not a plan-quality judgement.
  *

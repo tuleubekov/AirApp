@@ -25,12 +25,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.berg.airapp.day15.domain.ArbiterUnavailable
-import com.berg.airapp.day15.domain.InvariantConflict
 import com.berg.airapp.day15.domain.RejectedTransitionEvent
 
 /**
- * Everything the agent has to tell the user out-of-band: a refusal, a broken invariant, an
- * unreachable Arbiter.
+ * Everything the agent has to tell the user out-of-band: a refusal, an unreachable Arbiter.
+ *
+ * A broken invariant is deliberately not here — it is a message in the chat, under the answer
+ * that broke the rule, because that is where the user is looking.
  *
  * They all render at the bottom of the list, where the viewport is pinned — rendered above the
  * conversation they sat off-screen, which made "a refusal is never silent" untrue in practice.
@@ -137,53 +138,6 @@ internal fun RejectedTransitionBanner(rejected: RejectedTransitionEvent, onDismi
         IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Outlined.Close, contentDescription = "Закрыть",
                 tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
-        }
-    }
-}
-
-// ── Invariant conflict banner ─────────────────────────────────────────
-
-@Composable
-internal fun InvariantConflictBanner(conflict: InvariantConflict, onDismiss: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalAlignment = Alignment.Start
-    ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
-            color = MaterialTheme.colorScheme.tertiaryContainer
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (conflict.isFinal)
-                            "⛔ Инвариант нарушен (повторная попытка не помогла)"
-                        else
-                            "⚠️ Нарушен инвариант — агент переспрошен",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                    conflict.violations.forEach { v ->
-                        Text(
-                            text  = "• [${v.invariant.key}] ${v.reason}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
-                        )
-                    }
-                }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Закрыть",
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.size(14.dp))
-                }
-            }
         }
     }
 }
