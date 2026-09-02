@@ -639,6 +639,13 @@ class AgentOrchestrator(
      *
      * Runs outside the turn queue so it does not delay the next turn, but is tracked so Stop and
      * Reset can interrupt it.
+     *
+     * Windowed like the turn itself. It used to send the whole phase — every auto-triggered step
+     * and every code block in it — twice per user turn, and neither call appears in the transcript
+     * or in the token counters, so the cost was both quadratic in the number of turns and
+     * invisible. The window is enough because the extractor is not asked to read the history from
+     * scratch: it receives the accumulated profile and working context and updates them, so
+     * anything older has already been folded into the maps it is given.
      */
     private fun updateMemory(taskId: String, phase: String) {
         memoryJob?.cancel()
@@ -646,7 +653,10 @@ class AgentOrchestrator(
             store.update { it.copy(isExtracting = true) }
             try {
                 if (store.value.task?.id != taskId) return@launch
-                val messages = store.value.messages.filter { it.phase == phase }.map { it.toApiDto() }
+                val messages = store.value.messages
+                    .filter { it.phase == phase }
+                    .takeLast(WINDOW_SIZE)
+                    .map { it.toApiDto() }
                 if (messages.isEmpty()) return@launch
 
                 val (newProfile, newWorking) = extractor.updateFromChat(
